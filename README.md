@@ -1,3 +1,129 @@
 # tracelens
 
-Utility for easy profiling and execution analysis of programs.
+Utility for easy **profiling and execution analysis** of programs.
+
+Run a program, collect timing and resource signals, emit a **JSON** report, and inspect results in a web UI (execution graph + bottlenecks).
+
+**Primary target (MVP):** Python · **Developed on:** macOS · **Also targets:** Linux/Ubuntu  
+
+Scope and roadmap: **[docs/PROJECT.md](docs/PROJECT.md)**
+
+---
+
+## Fidelity modes
+
+| Mode | Default | What to expect |
+|------|---------|----------------|
+| **Fast** | Yes | Lower overhead (stack sampling). Timings, process peak RAM/CPU, bottlenecks by time. Little or no per-object memory detail. |
+| **Detailed** | No | Higher overhead (call instrumentation). Richer call tree plus **top memory hotspots** (large objects / allocation sites by peak size). Capped top-N, not a full heap dump. |
+
+### Both modes
+
+- Focus on **real costs**: slow work and large retained data (e.g. a large dict of video frames).
+- **De-emphasize noise** such as `print` and common logging/import plumbing so they do not dominate the report.
+- Metrics are labeled honestly (**process-level** vs **per-function**).
+
+---
+
+## Build (CLI)
+
+```bash
+cmake -S . -B build
+cmake --build build
+```
+
+Binary: `build/tracelens`  
+Python agent: `python/tracelens` (discovered next to the binary or via `TRACELENS_PYTHONPATH`)
+
+The TraceLens application itself has **no pip dependencies** (stdlib + C++17).
+
+---
+
+## Usage
+
+```bash
+# Fast mode (default)
+./build/tracelens run --output reports/out.json -- python3 myscript.py --flag value
+
+# Detailed mode
+./build/tracelens run --mode detailed --output reports/out.json -- python3 myscript.py
+```
+
+Everything after `--` is the command to run. MVP supports **Python scripts** only:
+
+```bash
+tracelens run [options] -- python3 script.py [script args...]
+# or
+tracelens run [options] -- path/to/script.py [args...]
+```
+
+### Options
+
+| Flag | Description |
+|------|-------------|
+| `--mode fast\|detailed` | Fidelity mode (default `fast`) |
+| `--output PATH` | Write JSON report to PATH |
+| `--python PATH` | Interpreter when the command is a bare `.py` file (default `python3`) |
+
+---
+
+## Web UI
+
+Static viewer in `web/`:
+
+```bash
+# from repo root (so sample reports resolve)
+python3 -m http.server 8765
+# open http://localhost:8765/web/
+```
+
+Open a report JSON via **Open report**, or pick a file from `reports/` when served from the repo.
+
+---
+
+## Test scripts
+
+Sample workloads live in `test_scripts/` (separate deps from the app):
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r test_scripts/requirements.txt
+
+./build/tracelens run --mode fast --output reports/rsa_fast.json -- \
+  .venv/bin/python test_scripts/rsa_crypto.py --rounds 1 --messages 40
+
+./build/tracelens run --mode detailed --output reports/video_detailed.json -- \
+  .venv/bin/python test_scripts/video_frames_memory.py --max-frames 80
+
+./build/tracelens run --mode detailed --output reports/mnist_detailed.json -- \
+  .venv/bin/python test_scripts/torch_mnist_train.py --max-batches 30
+```
+
+| Script | Validates |
+|--------|-----------|
+| `rsa_crypto.py` | CPU-heavy nested crypto work |
+| `video_frames_memory.py` | Large in-memory frame dict (~MiB × frames) |
+| `torch_mnist_train.py` | Small training loop; **MPS** on Apple Silicon when available |
+
+Video default path: `/Users/harshit/Scratch/trackerEvaluation/testvideos/test1.mp4` (override with `--video`).
+
+---
+
+## JSON report (schema 1.0)
+
+Top-level fields include: `tracelens_version`, `schema_version`, `mode`, `platform`, `command`, `exit_code`, `summary` (wall/peak RSS/CPU), `tree`, `hotspots`, `memory_hotspots`, `allocation_hotspots`, `device_info`.
+
+---
+
+## Status
+
+- **M1 MVP collector + JSON:** implemented  
+- **M2 Web UI:** basic static viewer in `web/`  
+- **M3+** Linux packaging, GPU metrics, polish — see project doc  
+
+---
+
+## License
+
+TBD
