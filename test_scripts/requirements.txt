@@ -1,0 +1,9 @@
+# Dependencies for test_scripts only (not the TraceLens application).
+# Install into the environment you use to run the sample programs:
+#   pip install -r test_scripts/requirements.txt
+
+cryptography>=41.0.0
+opencv-python-headless>=4.8.0
+numpy>=1.24.0
+torch>=2.0.0
+torchvision>=0.15.0
