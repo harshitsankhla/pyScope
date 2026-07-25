@@ -10,6 +10,7 @@ from typing import Any, Optional
 
 from tracelens import __version__
 from tracelens.profiler import SpanNode
+from tracelens.project import ProjectContext, default_project_root
 from tracelens.tree_shape import (
     dedupe_memory_hotspots,
     flatten_hotspots_script_first,
@@ -36,6 +37,8 @@ def build_report(
     wall_time_s: float,
     root: SpanNode,
     script_path: str = "",
+    project_root: str = "",
+    exclude_dirs: Optional[list[str]] = None,
     peak_rss_bytes: Optional[int] = None,
     cpu_time_s: Optional[float] = None,
     memory_hotspots: Optional[list[dict[str, Any]]] = None,
@@ -50,15 +53,33 @@ def build_report(
         cpu_time_s = native.get("cpu_time_s")
 
     script_path = script_path or ""
-    shaped = shape_script_tree(root, script_path)
-    # Inclusive time on shaped root should reflect wall-ish work under script
-    tree = span_to_ui_dict(shaped, script_path)
-    hotspots = flatten_hotspots_script_first(shaped, script_path)
+    exclude_dirs = list(exclude_dirs or [])
+    if not project_root and script_path:
+        project_root = default_project_root(script_path)
+    ctx = ProjectContext(
+        script_path=script_path,
+        project_root=project_root,
+        exclude_dirs=exclude_dirs,
+    )
+
+    shaped = shape_script_tree(
+        root,
+        script_path=ctx.script_path,
+        project_root=ctx.project_root,
+        exclude_dirs=ctx.exclude_dirs,
+    )
+    tree = span_to_ui_dict(shaped, ctx=ctx)
+    hotspots = flatten_hotspots_script_first(
+        shaped,
+        script_path=ctx.script_path,
+        project_root=ctx.project_root,
+        exclude_dirs=ctx.exclude_dirs,
+    )
     mem = dedupe_memory_hotspots(memory_hotspots or [], top_n=15)
 
     report = {
         "tracelens_version": __version__,
-        "schema_version": "1.1",
+        "schema_version": "1.2",
         "mode": mode,
         "platform": {
             "system": platform.system(),
@@ -67,7 +88,9 @@ def build_report(
             "python": platform.python_version(),
         },
         "command": command,
-        "script_path": script_path,
+        "script_path": ctx.script_path,
+        "project_root": ctx.project_root,
+        "exclude_dirs": ctx.exclude_dirs,
         "exit_code": exit_code,
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "summary": {
@@ -83,8 +106,9 @@ def build_report(
         "ui_hints": {
             "graph": "call_tree_icicle",
             "graph_note": (
-                "Top rows are your script. Wider = more time including nested calls. "
-                "Click to go deeper. This is call hierarchy (who called whom), not left-to-right order."
+                "Top rows are your project code under the project root. "
+                "Wider = more time including nested calls. Click to go deeper. "
+                "Call hierarchy (who called whom), not left-to-right order."
             ),
             "labels": {
                 "wall_time_ms": "Total runtime",

@@ -17,21 +17,24 @@ static void usage(const char* argv0) {
       << "Usage:\n"
       << "  " << argv0 << " run [options] -- <command> [args...]\n\n"
       << "Options:\n"
-      << "  --mode fast|detailed   Fidelity mode (default: fast)\n"
-      << "  --output PATH          Write JSON report to PATH\n"
-      << "  --python PATH          Python interpreter (default: python3)\n"
-      << "  -h, --help             Show help\n\n"
-      << "Example:\n"
-      << "  " << argv0 << " run --mode detailed --output report.json -- python3 script.py --flag\n";
+      << "  --mode fast|detailed     Fidelity mode (default: fast)\n"
+      << "  --output PATH            Write JSON report to PATH\n"
+      << "  --python PATH            Python interpreter (default: python3)\n"
+      << "  --project-root PATH      App code root (default: entry script directory)\n"
+      << "  --exclude-dir LIST      Comma-separated dirs under project root to\n"
+      << "                          treat as non-app (e.g. test_scripts,tests)\n"
+      << "  -h, --help               Show help\n\n"
+      << "Examples:\n"
+      << "  " << argv0 << " run --mode detailed --output report.json -- python3 app/main.py\n"
+      << "  " << argv0 << " run --project-root app --exclude-dir tests -- python3 -m app.main\n";
 }
 
 static std::string detect_python_package_root(const fs::path& exe_path) {
-  // Search relative to binary and cwd for python/tracelens
   std::vector<fs::path> candidates = {
       exe_path.parent_path() / "python",
       exe_path.parent_path().parent_path() / "python",
       fs::current_path() / "python",
-      exe_path.parent_path().parent_path(),  // if installed oddly
+      exe_path.parent_path().parent_path(),
   };
   for (const auto& c : candidates) {
     if (fs::exists(c / "tracelens" / "runner.py")) {
@@ -46,6 +49,32 @@ static bool is_python_invoker(const std::string& cmd) {
   std::string base = p.filename().string();
   return base == "python" || base == "python3" || base.rfind("python3.", 0) == 0 ||
          base.rfind("python2.", 0) == 0;
+}
+
+static void append_runner_common(std::vector<std::string>& child_argv,
+                                 const std::string& mode,
+                                 const std::string& output,
+                                 const std::string& metrics_path,
+                                 const std::string& project_root,
+                                 const std::string& exclude_dir) {
+  child_argv.push_back("-m");
+  child_argv.push_back("tracelens.runner");
+  child_argv.push_back("--mode");
+  child_argv.push_back(mode);
+  if (!output.empty()) {
+    child_argv.push_back("--output");
+    child_argv.push_back(output);
+  }
+  child_argv.push_back("--metrics-file");
+  child_argv.push_back(metrics_path);
+  if (!project_root.empty()) {
+    child_argv.push_back("--project-root");
+    child_argv.push_back(project_root);
+  }
+  if (!exclude_dir.empty()) {
+    child_argv.push_back("--exclude-dir");
+    child_argv.push_back(exclude_dir);
+  }
 }
 
 int main(int argc, char** argv) {
@@ -68,6 +97,8 @@ int main(int argc, char** argv) {
   std::string mode = "fast";
   std::string output;
   std::string python = "python3";
+  std::string project_root;
+  std::string exclude_dir;
   std::vector<std::string> command;
 
   int i = 2;
@@ -87,6 +118,10 @@ int main(int argc, char** argv) {
       output = argv[++i];
     } else if (a == "--python" && i + 1 < argc) {
       python = argv[++i];
+    } else if (a == "--project-root" && i + 1 < argc) {
+      project_root = argv[++i];
+    } else if (a == "--exclude-dir" && i + 1 < argc) {
+      exclude_dir = argv[++i];
     } else if (a == "-h" || a == "--help") {
       usage(argv[0]);
       return 0;
@@ -113,7 +148,6 @@ int main(int argc, char** argv) {
   }
   std::string pkg_root = detect_python_package_root(exe_path);
   if (pkg_root.empty()) {
-    // last resort: TRACELENS_PYTHONPATH
     if (const char* env = std::getenv("TRACELENS_PYTHONPATH")) {
       pkg_root = env;
     }
@@ -124,79 +158,74 @@ int main(int argc, char** argv) {
     return 2;
   }
 
-  // Build metrics temp path
-  std::string metrics_path = output.empty() ? std::string("/tmp/tracelens_metrics_") + std::to_string(getpid()) + ".json"
-                                            : output + ".native_metrics.json";
+  std::string metrics_path = output.empty()
+                                 ? std::string("/tmp/tracelens_metrics_") + std::to_string(getpid()) + ".json"
+                                 : output + ".native_metrics.json";
 
-  // If user invoked python script.py, rewrite to python -m tracelens.runner ...
   std::vector<std::string> child_argv;
   if (is_python_invoker(command[0]) && command.size() >= 2) {
-    // Find script path (first non-flag after interpreter) — simple: treat command[1] as script
-    // Support: python script.py args   OR python -u script.py
     size_t idx = 1;
+    bool module_mode = false;
+    std::string module_name;
     while (idx < command.size() && !command[idx].empty() && command[idx][0] == '-' &&
            command[idx] != "-") {
-      // skip interpreter flags like -u -O
-      if (command[idx] == "-c" || command[idx] == "-m") {
-        std::cerr << "tracelens: python -c / -m targets are not supported in MVP; pass a script path.\n";
+      if (command[idx] == "-c") {
+        std::cerr << "tracelens: python -c is not supported; pass a script or -m module.\n";
         return 2;
       }
+      if (command[idx] == "-m") {
+        if (idx + 1 >= command.size()) {
+          std::cerr << "tracelens: -m requires a module name\n";
+          return 2;
+        }
+        module_mode = true;
+        module_name = command[idx + 1];
+        idx += 2;
+        break;
+      }
+      // skip interpreter flags like -u -O -B
       ++idx;
     }
-    if (idx >= command.size()) {
-      std::cerr << "tracelens: no script path found in command\n";
-      return 2;
-    }
-    std::string script = command[idx];
-    std::vector<std::string> script_args;
-    for (size_t j = idx + 1; j < command.size(); ++j) {
-      script_args.push_back(command[j]);
-    }
 
-    child_argv.push_back(command[0]);  // same python
-    child_argv.push_back("-m");
-    child_argv.push_back("tracelens.runner");
-    child_argv.push_back("--mode");
-    child_argv.push_back(mode);
-    if (!output.empty()) {
-      child_argv.push_back("--output");
-      child_argv.push_back(output);
-    }
-    child_argv.push_back("--metrics-file");
-    child_argv.push_back(metrics_path);
-    child_argv.push_back(script);
-    child_argv.push_back("--");
-    for (const auto& a : script_args) {
-      child_argv.push_back(a);
+    child_argv.push_back(command[0]);
+    append_runner_common(child_argv, mode, output, metrics_path, project_root, exclude_dir);
+
+    if (module_mode) {
+      child_argv.push_back("--module");
+      child_argv.push_back(module_name);
+      child_argv.push_back("--");
+      for (size_t j = idx; j < command.size(); ++j) {
+        child_argv.push_back(command[j]);
+      }
+    } else {
+      if (idx >= command.size()) {
+        std::cerr << "tracelens: no script path found in command\n";
+        return 2;
+      }
+      std::string script = command[idx];
+      child_argv.push_back(script);
+      child_argv.push_back("--");
+      for (size_t j = idx + 1; j < command.size(); ++j) {
+        child_argv.push_back(command[j]);
+      }
     }
   } else if (command.size() >= 1 && command[0].size() > 3 &&
              command[0].substr(command[0].size() - 3) == ".py") {
-    // Bare script.py form: use --python
     std::string script = command[0];
-    std::vector<std::string> script_args(command.begin() + 1, command.end());
     child_argv.push_back(python);
-    child_argv.push_back("-m");
-    child_argv.push_back("tracelens.runner");
-    child_argv.push_back("--mode");
-    child_argv.push_back(mode);
-    if (!output.empty()) {
-      child_argv.push_back("--output");
-      child_argv.push_back(output);
-    }
-    child_argv.push_back("--metrics-file");
-    child_argv.push_back(metrics_path);
+    append_runner_common(child_argv, mode, output, metrics_path, project_root, exclude_dir);
     child_argv.push_back(script);
     child_argv.push_back("--");
-    for (const auto& a : script_args) {
-      child_argv.push_back(a);
+    for (size_t j = 1; j < command.size(); ++j) {
+      child_argv.push_back(command[j]);
     }
   } else {
-    std::cerr << "tracelens: MVP supports Python scripts only. Example:\n"
-              << "  tracelens run -- python3 myscript.py\n";
+    std::cerr << "tracelens: supports Python scripts and python -m modules. Example:\n"
+              << "  tracelens run -- python3 myscript.py\n"
+              << "  tracelens run --project-root app -- python3 -m app.main\n";
     return 2;
   }
 
-  // PYTHONPATH = pkg_root + existing
   std::string pythonpath = pkg_root;
   if (const char* existing = std::getenv("PYTHONPATH")) {
     pythonpath += ":";
@@ -208,11 +237,15 @@ int main(int argc, char** argv) {
     setenv("TRACELENS_OUTPUT", output.c_str(), 1);
   }
   setenv("TRACELENS_METRICS_FILE", metrics_path.c_str(), 1);
+  if (!project_root.empty()) {
+    setenv("TRACELENS_PROJECT_ROOT", project_root.c_str(), 1);
+  }
+  if (!exclude_dir.empty()) {
+    setenv("TRACELENS_EXCLUDE_DIR", exclude_dir.c_str(), 1);
+  }
 
   MonitorResult mon = run_and_monitor(child_argv, metrics_path, 50);
 
-  // Child writes the report before exit; native peak is known only after wait.
-  // Merge the higher of native-monitor peak into the JSON report when present.
   if (!output.empty() && mon.peak_rss_bytes > 0) {
     if (!merge_peak_rss(output, mon.peak_rss_bytes)) {
       std::cerr << "tracelens: warning: could not merge peak RSS into report\n";

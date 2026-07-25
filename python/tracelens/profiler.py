@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from tracelens.filters import is_noise_frame
+from tracelens.project import ProjectContext
 
 
 def _now() -> float:
@@ -168,9 +169,18 @@ class DetailedProfiler:
 
     _TOOL_ID = None
 
-    def __init__(self, track_objects: bool = True, min_object_bytes: int = 256 * 1024) -> None:
+    def __init__(
+        self,
+        track_objects: bool = True,
+        min_object_bytes: int = 256 * 1024,
+        project_root: str = "",
+        script_path: str = "",
+        exclude_dirs: Optional[list[str]] = None,
+        user_code_only: bool = True,
+    ) -> None:
         self.root = SpanNode(name="<root>")
-        self._stack: list[tuple[SpanNode, float, str]] = []
+        # stack entries: (node, start_time, code_id)
+        self._stack: list[tuple[SpanNode, float, int]] = []
         self._active = False
         self.track_objects = track_objects
         self.min_object_bytes = min_object_bytes
@@ -178,6 +188,33 @@ class DetailedProfiler:
         self.object_peaks: dict[int, LiveObjectPeak] = {}
         self._return_counter = 0
         self._use_monitoring = hasattr(sys, "monitoring")
+        self.user_code_only = user_code_only
+        self.project = ProjectContext(
+            script_path=script_path,
+            project_root=project_root,
+            exclude_dirs=list(exclude_dirs or []),
+        )
+
+    def _should_record(self, filename: str, funcname: str) -> bool:
+        if not filename or filename.startswith("<frozen"):
+            return False
+        norm = filename.replace("\\", "/")
+        # Only skip the TraceLens agent package — not repos named "tracelens"
+        if (
+            "/python/tracelens/" in norm
+            or "/site-packages/tracelens/" in norm
+            or norm.endswith("/tracelens/runner.py")
+            or norm.endswith("/tracelens/profiler.py")
+        ):
+            return False
+        if is_noise_frame("", funcname, filename):
+            return False
+        if self.user_code_only and self.project.project_root:
+            return self.project.is_user_code(filename)
+        # Without a project root, skip obvious stdlib/import plumbing
+        if "importlib" in norm or "/lib/python" in norm:
+            return False
+        return True
 
     def start(self) -> None:
         self._active = True
@@ -238,60 +275,52 @@ class DetailedProfiler:
     def _on_py_start(self, code, instruction_offset):  # noqa: ANN001
         if not self._active:
             return
-        # Reconstruct a lightweight frame-like view from code object
         filename = code.co_filename
         funcname = code.co_name
-        module = code.co_filename  # refined below if possible
-        norm = filename.replace("\\", "/")
-        if "tracelens" in norm and "/tracelens/" in norm or norm.endswith("/tracelens/runner.py"):
+        if not self._should_record(filename, funcname):
             return
-        if "python/tracelens/" in norm or "python\\tracelens\\" in filename:
-            return
-        # module name unknown cheaply; use '' and filename for identity
-        module_name = ""
-        if is_noise_frame(module_name, funcname, filename):
-            return
-        key = _span_key(module_name, funcname, filename)
-        name = funcname if funcname != "<module>" else (module_name or "<module>")
+        key = _span_key("", funcname, filename)
+        name = funcname if funcname != "<module>" else (
+            os.path.basename(filename) if filename else "<module>"
+        )
         parent = self._stack[-1][0] if self._stack else self.root
         node = parent.child(
             key,
             name=name,
-            module=module_name,
+            module="",
             filename=filename,
             lineno=code.co_firstlineno,
         )
         node.calls += 1
         node.lineno = code.co_firstlineno
-        self._stack.append((node, _now(), key))
+        self._stack.append((node, _now(), id(code)))
 
     def _on_py_return(self, code, instruction_offset, retval):  # noqa: ANN001
         if not self._active:
             return
         filename = code.co_filename
         funcname = code.co_name
-        if self.track_objects:
+        if self.track_objects and self._should_record(filename, funcname):
             try:
-                # Walk a few frames to find the returning code and scan its locals
-                for depth in range(1, 6):
+                for depth in range(1, 8):
                     fr = sys._getframe(depth)
                     if fr.f_code is code:
                         self._track_locals(fr, funcname, filename)
                         break
             except Exception:
                 pass
-        if is_noise_frame("", funcname, filename):
-            # still pop if we pushed? noise frames are not pushed on start
+        if not self._should_record(filename, funcname):
             return
-        key = _span_key("", funcname, filename)
-        if not self._stack:
-            return
-        node, start, stack_key = self._stack[-1]
-        # Match by key or function name (module blank in monitoring path)
-        if stack_key == key or node.name == funcname or node.filename == filename:
-            self._stack.pop()
-            dt = int((_now() - start) * 1e9)
-            node.inclusive_ns += dt
+        code_id = id(code)
+        # Exact match by code object id; close any mismatched frames above
+        for i in range(len(self._stack) - 1, -1, -1):
+            if self._stack[i][2] == code_id:
+                while len(self._stack) > i + 1:
+                    stale, start, _ = self._stack.pop()
+                    stale.inclusive_ns += int((_now() - start) * 1e9)
+                node, start, _ = self._stack.pop()
+                node.inclusive_ns += int((_now() - start) * 1e9)
+                return
 
     def _recompute_exclusive(self, node: SpanNode) -> None:
         for child in node.children.values():
