@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TraceLens</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">◈</span>
+      <div>
+        <h1>TraceLens</h1>
+        <p class="tagline">Execution profile viewer</p>
+      </div>
+    </div>
+    <div class="actions">
+      <label class="file-btn">
+        Open report
+        <input id="fileInput" type="file" accept="application/json,.json" />
+      </label>
+      <select id="sampleSelect" title="Load a sample from /reports when served from repo">
+        <option value="">Sample reports…</option>
+      </select>
+    </div>
+  </header>
+
+  <section id="emptyState" class="empty">
+    <h2>Open a TraceLens JSON report</h2>
+    <p>Use <code>tracelens run --output report.json -- python script.py</code>, then open the file here.</p>
+  </section>
+
+  <main id="app" class="hidden">
+    <section class="summary" id="summary"></section>
+
+    <section class="grid">
+      <div class="panel chart-panel">
+        <div class="panel-head">
+          <h2>Execution graph</h2>
+          <div class="panel-tools">
+            <label>Color by
+              <select id="colorMode">
+                <option value="self">self time</option>
+                <option value="total">total time</option>
+                <option value="memory">memory (if present)</option>
+              </select>
+            </label>
+            <button id="zoomOutBtn" type="button" class="ghost">Zoom out</button>
+          </div>
+        </div>
+        <div id="breadcrumb" class="breadcrumb"></div>
+        <div id="icicle" class="icicle"></div>
+        <p class="hint">Click a block to inspect. Width ∝ total time. Color ∝ cost.</p>
+      </div>
+
+      <div class="side">
+        <div class="panel">
+          <div class="panel-head"><h2>Details</h2></div>
+          <div id="detail" class="detail muted">Select a span in the graph.</div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>Bottlenecks</h2></div>
+          <div id="hotspots" class="list"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>Memory hotspots</h2></div>
+          <div id="memory" class="list"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
