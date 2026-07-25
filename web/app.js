@@ -55,6 +55,40 @@ function nodeLabel(node) {
   return node.label || node.name || "—";
 }
 
+/** Short origin tag: cv2, numpy, utils, calibrate — not "yours"/"native". */
+function originOf(item) {
+  if (!item) return "";
+  if (item.origin) return String(item.origin);
+  const fn = item.filename || "";
+  if (String(fn).startsWith("<extension")) {
+    if (item.module) return String(item.module).split(".")[0];
+    const n = item.label || item.name || "";
+    if (n.includes(".")) return n.split(".")[0];
+    return "ext";
+  }
+  if (item.module && !item.is_user_code) {
+    return String(item.module).split(".")[0];
+  }
+  if (fn && !String(fn).startsWith("<")) {
+    const base = String(fn).split(/[/\\]/).pop() || "";
+    return base.replace(/\.[^.]+$/, "") || "";
+  }
+  const n = item.label || item.name || "";
+  if (n.includes(".")) return n.split(".")[0];
+  return item.is_user_code ? "app" : "lib";
+}
+
+function originTagHtml(item) {
+  const o = originOf(item);
+  if (!o || o === "Library code") return "";
+  const cls = item.is_user_code
+    ? "origin-tag origin-app"
+    : item.kind === "extension"
+      ? "origin-tag origin-ext"
+      : "origin-tag origin-lib";
+  return `<span class="${cls}">${escapeHtml(o)}</span>`;
+}
+
 function annotateTree(node, parentId = null, path = [], parentNode = null) {
   const id =
     (path.concat(nodeLabel(node))).join("/") + "#" + Math.random().toString(36).slice(2, 7);
@@ -104,6 +138,12 @@ function loadReport(report) {
   state.focus = state.root;
   state.stack = [state.root];
   state.selectedId = state.root._id;
+  // Library mode reports should show extension/library children by default
+  const showLib =
+    report.ui_hints?.show_library_default === true || report.mode === "library";
+  state.showLibrary = showLib;
+  const libToggle = $("showLibrary");
+  if (libToggle) libToggle.checked = showLib;
   $("emptyState").classList.add("hidden");
   $("app").classList.remove("hidden");
   const note = report.ui_hints?.graph_note;
@@ -181,7 +221,9 @@ function visibleChildren(node) {
   if (!state.showLibrary) {
     kids = kids.filter((c) => {
       if (c.kind === "library_bucket" || c.name === "Library code") return false;
-      if (c.is_user_code === false && c.kind === "library") return false;
+      if (c.kind === "extension") return false;
+      if (c.is_user_code === false && (c.kind === "library" || c.kind === "extension"))
+        return false;
       return true;
     });
   }
@@ -291,11 +333,7 @@ function renderDetail(node) {
   const pct = (((node.duration_ms || 0) / totalWall) * 100).toFixed(1);
   const parent = node._parent;
   const kids = visibleChildren(node);
-  const userTag = node.is_user_code
-    ? '<span class="user-tag">your code</span>'
-    : node.name === "Library code"
-      ? '<span class="lib-tag">libraries</span>'
-      : "";
+  const originTag = originTagHtml(node);
 
   const childLinks = kids
     .slice(0, 12)
@@ -307,9 +345,14 @@ function renderDetail(node) {
     )
     .join("");
 
+  const fileDisplay =
+    node.filename && String(node.filename).startsWith("<extension")
+      ? originOf(node) || "extension"
+      : node.filename || "—";
+
   el.innerHTML = `
     <div style="margin-bottom:0.5rem">
-      <span class="pill">${escapeHtml(nodeLabel(node))}</span>${userTag}
+      <span class="pill">${escapeHtml(nodeLabel(node))}</span>${originTag}
     </div>
     <dl>
       <dt>Called from</dt>
@@ -320,7 +363,12 @@ function renderDetail(node) {
             )}</button>`
           : "— (top of view)"
       }</dd>
-      <dt>File</dt><dd>${escapeHtml(node.filename || "—")}${node.lineno ? ":" + node.lineno : ""}</dd>
+      <dt>Origin</dt><dd>${escapeHtml(originOf(node) || "—")}</dd>
+      <dt>File</dt><dd>${escapeHtml(fileDisplay)}${
+        node.lineno && !String(node.filename || "").startsWith("<extension")
+          ? ":" + node.lineno
+          : ""
+      }</dd>
       <dt>Calls</dt><dd>${node.calls ?? "—"}</dd>
       <dt>Total time</dt><dd>${fmtMs(node.duration_ms)} (${pct}% of runtime)</dd>
       <dt>Self time</dt><dd>${fmtMs(node.self_ms)}</dd>
@@ -375,16 +423,19 @@ function renderHotspots() {
     return;
   }
   list.innerHTML = rows
-    .map(
-      (h, i) => `<div class="row" data-name="${escapeHtml(h.name)}" data-idx="${i}">
+    .map((h, i) => {
+      const meta = h.filename && String(h.filename).startsWith("<extension")
+        ? originOf(h)
+        : h.filename
+          ? String(h.filename).split(/[/\\]/).pop()
+          : originOf(h);
+      return `<div class="row" data-name="${escapeHtml(h.name)}" data-idx="${i}">
         <div class="rank">${h.rank ?? i + 1}</div>
-        <div><div class="name">${escapeHtml(h.label || h.name)}${
-          h.is_user_code ? '<span class="user-tag">yours</span>' : ""
-        }</div>
-        <div class="meta">${escapeHtml(h.filename ? h.filename.split(/[/\\]/).pop() : h.module || "")}</div></div>
+        <div><div class="name">${escapeHtml(h.label || h.name)}${originTagHtml(h)}</div>
+        <div class="meta">${escapeHtml(meta || "")}</div></div>
         <div class="metric">${fmtMs(h.self_ms)}<div class="meta">self</div></div>
-      </div>`
-    )
+      </div>`;
+    })
     .join("");
   list.querySelectorAll(".row").forEach((row) => {
     row.addEventListener("click", () => {
@@ -439,7 +490,7 @@ function renderMemory() {
   if (!rows.length) {
     list.innerHTML = `<div class="detail muted">${
       state.report.mode === "fast"
-        ? "Fast mode omits per-object memory detail. Use detailed mode for largest objects."
+        ? "Fast mode omits per-object memory detail. Use detailed or library mode for largest objects."
         : "No memory hotspots recorded."
     }</div>`;
     hint.textContent = "";

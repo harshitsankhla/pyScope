@@ -36,30 +36,35 @@
     <section class="summary" id="summary"></section>
 
     <section class="grid">
-      <div class="panel chart-panel">
-        <div class="panel-head">
-          <h2>Execution graph</h2>
-          <div class="panel-tools">
-            <label>Color by
-              <select id="colorMode">
-                <option value="total">total time</option>
-                <option value="self">self time</option>
-                <option value="memory">memory (if present)</option>
-              </select>
-            </label>
-            <label class="check">
-              <input type="checkbox" id="showLibrary" />
-              Show library code
-            </label>
-            <button id="zoomOutBtn" type="button" class="ghost">Zoom out</button>
+      <div class="chart-column">
+        <div class="panel chart-panel">
+          <div class="panel-head">
+            <h2>Execution graph</h2>
+            <div class="panel-tools">
+              <label>Color by
+                <select id="colorMode">
+                  <option value="total">total time</option>
+                  <option value="self">self time</option>
+                  <option value="memory">memory (if present)</option>
+                </select>
+              </label>
+              <label class="check">
+                <input type="checkbox" id="showLibrary" />
+                Show library code
+              </label>
+              <button id="zoomOutBtn" type="button" class="ghost">Zoom out</button>
+            </div>
           </div>
+          <div id="breadcrumb" class="breadcrumb"></div>
+          <div id="icicle" class="icicle"></div>
         </div>
-        <div id="breadcrumb" class="breadcrumb"></div>
-        <div id="icicle" class="icicle"></div>
-        <p class="hint" id="graphHint">
-          Your script is at the top. Wider block = more time (including nested calls).
-          Color = cost. Click a block to go deeper. This is call hierarchy (who called whom), not left-to-right run order.
-        </p>
+        <aside class="note-box" id="graphNoteBox" aria-label="How to read the graph">
+          <div class="note-box-label">How to read this</div>
+          <p class="note-box-body" id="graphHint">
+            Your script is at the top. Wider block = more time (including nested calls).
+            Color = cost. Click a block to go deeper. This is call hierarchy (who called whom), not left-to-right run order.
+          </p>
+        </aside>
       </div>
 
       <div class="side">
