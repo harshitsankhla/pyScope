@@ -79,6 +79,23 @@ python3 -m http.server 8765
 
 Open a report JSON via **Open report**, or pick a file from `reports/` when served from the repo.
 
+### Dashboard metrics
+
+| Label | Meaning |
+|-------|---------|
+| **Total runtime** | Real wall-clock time from start to end of the profiled run |
+| **Peak memory** | Highest process memory (RSS) observed by the OS for the whole process — not a single variable |
+| **CPU used** | CPU time spent by the process (can differ from total runtime if the program waited on I/O/GPU) |
+| **Profile mode** | `fast` (lighter sampling) or `detailed` (richer tree + memory objects) |
+| **Exit status** | Process exit code (`0` usually means success) |
+| **Device** | Accelerators detected in the run when a framework like PyTorch was loaded (e.g. MPS/CUDA); otherwise empty/CPU |
+| **Total time** (details) | Time in a function **including** nested calls |
+| **Self time** (details) | Time in a function **excluding** nested calls |
+| **Bottlenecks** | Functions ranked mainly by self time (your script first when possible) |
+| **Memory hotspots** | Largest retained objects (detailed mode), with function and file:line when known |
+
+The execution graph is a **call hierarchy** (who called whom): wider = more time including callees; top rows are your script; click to go deeper. It is **not** left-to-right execution order.
+
 ---
 
 ## Test scripts
@@ -102,6 +119,7 @@ pip install -r test_scripts/requirements.txt
 
 | Script | Validates |
 |--------|-----------|
+| `test0_simple.py` | Minimal demo: 2 functions, ~5s CPU, large list (no third-party deps) |
 | `rsa_crypto.py` | CPU-heavy nested crypto work |
 | `video_frames_memory.py` | Large in-memory frame dict (~MiB × frames) |
 | `torch_mnist_train.py` | Small training loop; **MPS** on Apple Silicon when available |

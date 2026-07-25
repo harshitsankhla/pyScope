@@ -1,4 +1,4 @@
-/* TraceLens report viewer — schema 1.0 */
+/* TraceLens report viewer — schema 1.1 (script-first) */
 
 const state = {
   report: null,
@@ -6,7 +6,8 @@ const state = {
   focus: null,
   stack: [],
   selectedId: null,
-  colorMode: "self",
+  colorMode: "total",
+  showLibrary: false,
   idMap: new Map(),
 };
 
@@ -31,10 +32,8 @@ function fmtBytes(n) {
   return `${v.toFixed(i === 0 ? 0 : 1)} ${u[i]}`;
 }
 
-function heatColor(t, mode) {
-  // t in [0,1]
+function heatColor(t) {
   const x = Math.max(0, Math.min(1, t));
-  // cool blue -> cyan -> yellow -> red
   const stops = [
     [48, 92, 180],
     [61, 214, 140],
@@ -52,28 +51,20 @@ function heatColor(t, mode) {
   return `rgb(${r},${g},${bl})`;
 }
 
-function annotateTree(node, parentId = null, path = []) {
-  const id = (path.concat(node.name || "node")).join("/") + "#" + Math.random().toString(36).slice(2, 7);
-  node._id = id;
-  node._parentId = parentId;
-  node._path = path.concat(node.name || "");
-  state.idMap.set(id, node);
-  const children = node.children || [];
-  let childTotal = 0;
-  children.forEach((c) => {
-    annotateTree(c, id, node._path);
-    childTotal += c.duration_ms || 0;
-  });
-  node._childTotal = childTotal;
-  return node;
+function nodeLabel(node) {
+  return node.label || node.name || "—";
 }
 
-function maxMetric(node, mode) {
-  let m = metricOf(node, mode);
-  for (const c of node.children || []) {
-    m = Math.max(m, maxMetric(c, mode));
-  }
-  return m || 1;
+function annotateTree(node, parentId = null, path = [], parentNode = null) {
+  const id =
+    (path.concat(nodeLabel(node))).join("/") + "#" + Math.random().toString(36).slice(2, 7);
+  node._id = id;
+  node._parentId = parentId;
+  node._parent = parentNode;
+  node._path = path.concat(nodeLabel(node));
+  state.idMap.set(id, node);
+  (node.children || []).forEach((c) => annotateTree(c, id, node._path, node));
+  return node;
 }
 
 function metricOf(node, mode) {
@@ -82,16 +73,24 @@ function metricOf(node, mode) {
   return node.self_ms || 0;
 }
 
+function maxMetric(node, mode) {
+  let m = metricOf(node, mode);
+  for (const c of visibleChildren(node)) {
+    m = Math.max(m, maxMetric(c, mode));
+  }
+  return m || 1;
+}
+
 function attachMemoryHints(report) {
-  // Best-effort: map memory hotspots to function names on nodes
   const byFn = new Map();
   for (const m of report.memory_hotspots || []) {
     const fn = m.function;
     if (!fn) continue;
-    byFn.set(fn, (byFn.get(fn) || 0) + (m.peak_bytes || 0));
+    byFn.set(fn, Math.max(byFn.get(fn) || 0, m.peak_bytes || 0));
   }
   function walk(n) {
-    n._memBytes = byFn.get(n.name) || 0;
+    const key = n.name;
+    n._memBytes = byFn.get(key) || byFn.get(nodeLabel(n)) || 0;
     (n.children || []).forEach(walk);
   }
   walk(report.tree);
@@ -104,9 +103,11 @@ function loadReport(report) {
   attachMemoryHints({ ...report, tree: state.root });
   state.focus = state.root;
   state.stack = [state.root];
-  state.selectedId = null;
+  state.selectedId = state.root._id;
   $("emptyState").classList.add("hidden");
   $("app").classList.remove("hidden");
+  const note = report.ui_hints?.graph_note;
+  if (note) $("graphHint").textContent = note;
   renderAll();
 }
 
@@ -115,35 +116,51 @@ function renderAll() {
   renderIcicle();
   renderHotspots();
   renderMemory();
-  renderDetail(state.selectedId ? state.idMap.get(state.selectedId) : null);
+  renderDetail(state.selectedId ? state.idMap.get(state.selectedId) : state.root);
 }
 
 function renderSummary() {
   const r = state.report;
   const s = r.summary || {};
+  const labels = r.ui_hints?.labels || {};
   const cmd = (r.command || []).join(" ");
   const cards = [
-    { label: "Wall time", value: fmtMs(s.wall_time_ms) },
-    { label: "Peak RSS", value: fmtBytes(s.peak_rss_bytes), sub: "process-level" },
-    { label: "CPU time", value: fmtMs(s.cpu_time_ms), sub: "process-level" },
-    { label: "Mode", value: r.mode || "—", sub: `schema ${r.schema_version || "?"}` },
-    { label: "Exit", value: String(r.exit_code ?? "—") },
+    {
+      label: labels.wall_time_ms || "Total runtime",
+      value: fmtMs(s.wall_time_ms),
+    },
+    {
+      label: labels.peak_rss_bytes || "Peak memory",
+      value: fmtBytes(s.peak_rss_bytes),
+    },
+    {
+      label: labels.cpu_time_ms || "CPU used",
+      value: fmtMs(s.cpu_time_ms),
+    },
+    {
+      label: labels.mode || "Profile mode",
+      value: r.mode || "—",
+    },
+    {
+      label: labels.exit_code || "Exit status",
+      value: String(r.exit_code ?? "—"),
+    },
     {
       label: "Device",
       value: r.device_info?.mps_available
         ? "MPS available"
         : r.device_info?.cuda_available
           ? "CUDA available"
-          : "CPU",
-      sub: r.device_info?.torch ? `torch ${r.device_info.torch}` : "",
+          : Object.keys(r.device_info || {}).length
+            ? "CPU"
+            : "—",
     },
   ];
   $("summary").innerHTML =
     cards
       .map(
-        (c) => `<div class="stat"><div class="label">${c.label}</div><div class="value">${c.value}</div>${
-          c.sub ? `<div class="sub">${c.sub}</div>` : ""
-        }</div>`
+        (c) =>
+          `<div class="stat"><div class="label">${c.label}</div><div class="value">${c.value}</div></div>`
       )
       .join("") +
     `<div class="stat" style="grid-column: 1 / -1"><div class="label">Command</div><div class="sub">${escapeHtml(
@@ -160,7 +177,15 @@ function escapeHtml(str) {
 }
 
 function visibleChildren(node) {
-  const kids = (node.children || []).slice().sort((a, b) => (b.duration_ms || 0) - (a.duration_ms || 0));
+  let kids = (node.children || []).slice();
+  if (!state.showLibrary) {
+    kids = kids.filter((c) => {
+      if (c.kind === "library_bucket" || c.name === "Library code") return false;
+      if (c.is_user_code === false && c.kind === "library") return false;
+      return true;
+    });
+  }
+  kids.sort((a, b) => (b.duration_ms || 0) - (a.duration_ms || 0));
   return kids;
 }
 
@@ -168,17 +193,20 @@ function renderIcicle() {
   const host = $("icicle");
   const focus = state.focus || state.root;
   const mode = state.colorMode;
-  const maxM = maxMetric(focus, mode === "memory" ? "self" : mode) || 1;
+  const maxM = maxMetric(focus, mode === "memory" ? "memory" : mode) || 1;
   const width = Math.max(host.clientWidth - 16, 640);
-  const rowH = 28;
-  const maxDepth = 12;
+  const rowH = 30;
+  const maxDepth = 14;
 
   const rects = [];
   function layout(node, depth, x, w) {
     if (depth > maxDepth || w < 1) return;
-    const m = metricOf(node, mode === "memory" ? "self" : mode);
-    const t = mode === "memory" ? (node._memBytes || 0) / (maxMetric(focus, "memory") || 1) : m / maxM;
-    rects.push({ node, depth, x, w, t: Math.max(0.05, t) });
+    const m = metricOf(node, mode === "memory" ? "memory" : mode);
+    const t =
+      mode === "memory"
+        ? (node._memBytes || 0) / (maxMetric(focus, "memory") || 1)
+        : m / maxM;
+    rects.push({ node, depth, x, w, t: Math.max(0.08, Math.min(1, t || 0.08)) });
     const kids = visibleChildren(node);
     const total = kids.reduce((a, c) => a + (c.duration_ms || 0), 0) || 1;
     let cx = x;
@@ -192,19 +220,27 @@ function renderIcicle() {
   layout(focus, 0, 0, width);
   const height = (Math.max(...rects.map((r) => r.depth), 0) + 1) * rowH + 8;
 
-  const svg = [
-    `<svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img">`,
-  ];
+  const svg = [`<svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img">`];
   for (const r of rects) {
     const y = r.depth * rowH + 4;
     const fill = heatColor(r.t);
-    const label = (r.node.name || "").slice(0, Math.max(4, Math.floor(r.w / 7)));
-    const active = r.node._id === state.selectedId ? 'stroke="#fff" stroke-width="2"' : 'stroke="rgba(0,0,0,0.35)" stroke-width="1"';
+    const label = nodeLabel(r.node).slice(0, Math.max(4, Math.floor(r.w / 7)));
+    const active =
+      r.node._id === state.selectedId
+        ? 'stroke="#fff" stroke-width="2"'
+        : 'stroke="rgba(0,0,0,0.35)" stroke-width="1"';
+    const title = `${nodeLabel(r.node)} — self ${fmtMs(r.node.self_ms)} / total ${fmtMs(r.node.duration_ms)}`;
     svg.push(
       `<g class="span" data-id="${r.node._id}" style="cursor:pointer">
-        <title>${escapeHtml(r.node.name)} — self ${fmtMs(r.node.self_ms)} / total ${fmtMs(r.node.duration_ms)}</title>
-        <rect x="${r.x.toFixed(2)}" y="${y}" width="${Math.max(r.w - 1, 1).toFixed(2)}" height="${rowH - 2}" rx="5" fill="${fill}" ${active}></rect>
-        ${r.w > 36 ? `<text x="${(r.x + 6).toFixed(2)}" y="${y + 18}" fill="#0b1020" font-size="11" font-weight="700">${escapeHtml(label)}</text>` : ""}
+        <title>${escapeHtml(title)}</title>
+        <rect x="${r.x.toFixed(2)}" y="${y}" width="${Math.max(r.w - 1, 1).toFixed(2)}" height="${rowH - 3}" rx="5" fill="${fill}" ${active}></rect>
+        ${
+          r.w > 40
+            ? `<text x="${(r.x + 6).toFixed(2)}" y="${y + 19}" fill="#0b1020" font-size="11" font-weight="700">${escapeHtml(
+                label
+              )}</text>`
+            : ""
+        }
       </g>`
     );
   }
@@ -217,8 +253,7 @@ function renderIcicle() {
       const id = g.getAttribute("data-id");
       const node = state.idMap.get(id);
       state.selectedId = id;
-      // zoom into node if it has children and not root focus already
-      if (node && (node.children || []).length && node !== state.focus) {
+      if (node && visibleChildren(node).length && node !== state.focus) {
         state.focus = node;
         state.stack.push(node);
       }
@@ -228,17 +263,18 @@ function renderIcicle() {
     });
   });
 
-  // breadcrumb
   const bc = $("breadcrumb");
   bc.innerHTML = state.stack
-    .map((n, i) => `<button type="button" data-idx="${i}">${escapeHtml(n.name || "root")}</button>`)
-    .join('<span style="opacity:.4"> / </span>');
+    .map((n, i) => `<button type="button" data-idx="${i}">${escapeHtml(nodeLabel(n))}</button>`)
+    .join('<span style="opacity:.4"> → </span>');
   bc.querySelectorAll("button").forEach((btn) => {
     btn.addEventListener("click", () => {
       const idx = Number(btn.getAttribute("data-idx"));
       state.stack = state.stack.slice(0, idx + 1);
       state.focus = state.stack[state.stack.length - 1];
+      state.selectedId = state.focus._id;
       renderIcicle();
+      renderDetail(state.focus);
     });
   });
 }
@@ -253,23 +289,87 @@ function renderDetail(node) {
   el.className = "detail";
   const totalWall = state.report?.summary?.wall_time_ms || node.duration_ms || 1;
   const pct = (((node.duration_ms || 0) / totalWall) * 100).toFixed(1);
+  const parent = node._parent;
+  const kids = visibleChildren(node);
+  const userTag = node.is_user_code
+    ? '<span class="user-tag">your code</span>'
+    : node.name === "Library code"
+      ? '<span class="lib-tag">libraries</span>'
+      : "";
+
+  const childLinks = kids
+    .slice(0, 12)
+    .map(
+      (c) =>
+        `<li><button type="button" data-id="${c._id}">${escapeHtml(nodeLabel(c))}</button> · ${fmtMs(
+          c.duration_ms
+        )}</li>`
+    )
+    .join("");
+
   el.innerHTML = `
-    <div style="margin-bottom:0.5rem"><span class="pill">${escapeHtml(node.name || "")}</span></div>
+    <div style="margin-bottom:0.5rem">
+      <span class="pill">${escapeHtml(nodeLabel(node))}</span>${userTag}
+    </div>
     <dl>
-      <dt>Module</dt><dd>${escapeHtml(node.module || "—")}</dd>
+      <dt>Called from</dt>
+      <dd>${
+        parent
+          ? `<button type="button" class="linkish" data-id="${parent._id}" style="background:none;border:none;color:var(--accent);cursor:pointer;padding:0;font:inherit">${escapeHtml(
+              nodeLabel(parent)
+            )}</button>`
+          : "— (top of view)"
+      }</dd>
       <dt>File</dt><dd>${escapeHtml(node.filename || "—")}${node.lineno ? ":" + node.lineno : ""}</dd>
       <dt>Calls</dt><dd>${node.calls ?? "—"}</dd>
-      <dt>Total time</dt><dd>${fmtMs(node.duration_ms)} (${pct}% of wall)</dd>
+      <dt>Total time</dt><dd>${fmtMs(node.duration_ms)} (${pct}% of runtime)</dd>
       <dt>Self time</dt><dd>${fmtMs(node.self_ms)}</dd>
-      <dt>Children</dt><dd>${(node.children || []).length}</dd>
     </dl>
-    <div class="bar" title="Self vs total"><span style="width:${Math.min(100, ((node.self_ms || 0) / (node.duration_ms || 1)) * 100)}%"></span></div>
+    <div class="bar" title="Self vs total"><span style="width:${Math.min(
+      100,
+      ((node.self_ms || 0) / (node.duration_ms || 1)) * 100
+    )}%"></span></div>
+    ${
+      childLinks
+        ? `<div style="margin-top:0.85rem;font-size:0.8rem;color:var(--muted)">Calls (nested)</div><ul class="calls-list">${childLinks}</ul>`
+        : `<div style="margin-top:0.85rem;color:var(--muted);font-size:0.85rem">No nested calls in this view</div>`
+    }
   `;
+
+  el.querySelectorAll("button[data-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.getAttribute("data-id");
+      const n = state.idMap.get(id);
+      if (!n) return;
+      state.selectedId = id;
+      // If navigating to parent already in stack, trim; if child, zoom
+      const stackIdx = state.stack.findIndex((s) => s._id === id);
+      if (stackIdx >= 0) {
+        state.stack = state.stack.slice(0, stackIdx + 1);
+        state.focus = n;
+      } else if (n._parentId === state.focus?._id || n === state.focus) {
+        if (visibleChildren(n).length && n !== state.focus) {
+          state.focus = n;
+          state.stack.push(n);
+        }
+      } else {
+        // jump: rebuild stack from root path if possible
+        state.selectedId = id;
+      }
+      renderIcicle();
+      renderDetail(n);
+      highlightHotspot(n);
+    });
+  });
 }
 
 function renderHotspots() {
   const list = $("hotspots");
-  const rows = state.report.hotspots || [];
+  let rows = state.report.hotspots || [];
+  if (!state.showLibrary) {
+    const userRows = rows.filter((h) => h.is_user_code);
+    if (userRows.length) rows = userRows;
+  }
   if (!rows.length) {
     list.innerHTML = `<div class="detail muted">No hotspots in this report.</div>`;
     return;
@@ -278,7 +378,10 @@ function renderHotspots() {
     .map(
       (h, i) => `<div class="row" data-name="${escapeHtml(h.name)}" data-idx="${i}">
         <div class="rank">${h.rank ?? i + 1}</div>
-        <div><div class="name">${escapeHtml(h.name)}</div><div class="meta">${escapeHtml(h.module || h.filename || "")}</div></div>
+        <div><div class="name">${escapeHtml(h.label || h.name)}${
+          h.is_user_code ? '<span class="user-tag">yours</span>' : ""
+        }</div>
+        <div class="meta">${escapeHtml(h.filename ? h.filename.split(/[/\\]/).pop() : h.module || "")}</div></div>
         <div class="metric">${fmtMs(h.self_ms)}<div class="meta">self</div></div>
       </div>`
     )
@@ -289,6 +392,11 @@ function renderHotspots() {
       const node = findNodeByName(state.root, name);
       if (node) {
         state.selectedId = node._id;
+        // zoom path: focus parent if any
+        if (node._parent) {
+          state.focus = node._parent;
+          state.stack = buildStackTo(node._parent);
+        }
         renderDetail(node);
         renderIcicle();
       }
@@ -296,6 +404,16 @@ function renderHotspots() {
       row.classList.add("active");
     });
   });
+}
+
+function buildStackTo(node) {
+  const chain = [];
+  let n = node;
+  while (n) {
+    chain.push(n);
+    n = n._parent;
+  }
+  return chain.reverse();
 }
 
 function highlightHotspot(node) {
@@ -306,7 +424,7 @@ function highlightHotspot(node) {
 }
 
 function findNodeByName(node, name) {
-  if (node.name === name) return node;
+  if (node.name === name || node.label === name) return node;
   for (const c of node.children || []) {
     const f = findNodeByName(c, name);
     if (f) return f;
@@ -316,25 +434,36 @@ function findNodeByName(node, name) {
 
 function renderMemory() {
   const list = $("memory");
+  const hint = $("memHint");
   const rows = state.report.memory_hotspots || [];
   if (!rows.length) {
     list.innerHTML = `<div class="detail muted">${
       state.report.mode === "fast"
-        ? "Fast mode omits per-object memory detail."
+        ? "Fast mode omits per-object memory detail. Use detailed mode for largest objects."
         : "No memory hotspots recorded."
     }</div>`;
+    hint.textContent = "";
     return;
   }
   list.innerHTML = rows
-    .map(
-      (m, i) => `<div class="row">
+    .map((m, i) => {
+      const file = m.filename ? String(m.filename).split(/[/\\]/).pop() : "";
+      const loc =
+        file && m.lineno
+          ? `${file}:${m.lineno}`
+          : file
+            ? file
+            : m.function || "—";
+      const fn = m.function ? ` · ${m.function}` : "";
+      return `<div class="row">
         <div class="rank">${i + 1}</div>
         <div><div class="name">${escapeHtml(m.name_hint || m.type || "object")}</div>
-        <div class="meta">${escapeHtml(m.function || "")} ${escapeHtml(m.source || "")}</div></div>
+        <div class="meta">${escapeHtml(loc)}${escapeHtml(fn)}</div></div>
         <div class="metric">${fmtBytes(m.peak_bytes)}</div>
-      </div>`
-    )
+      </div>`;
+    })
     .join("");
+  hint.textContent = "Sizes are estimates of retained data; duplicates are merged when possible.";
 }
 
 // Events
@@ -350,39 +479,42 @@ $("colorMode").addEventListener("change", (e) => {
   renderIcicle();
 });
 
+$("showLibrary").addEventListener("change", (e) => {
+  state.showLibrary = e.target.checked;
+  renderIcicle();
+  renderHotspots();
+  renderDetail(state.selectedId ? state.idMap.get(state.selectedId) : state.root);
+});
+
 $("zoomOutBtn").addEventListener("click", () => {
   if (state.stack.length > 1) {
     state.stack.pop();
     state.focus = state.stack[state.stack.length - 1];
+    state.selectedId = state.focus._id;
     renderIcicle();
+    renderDetail(state.focus);
   }
 });
 
-// Optional sample loader when served from repo root / web with ../reports
 async function initSamples() {
   const select = $("sampleSelect");
   const candidates = [
+    "test0_detailed.json",
+    "test0_fast.json",
     "rsa_fast.json",
-    "rsa_detailed.json",
-    "video_fast.json",
     "video_detailed.json",
+    "video_fast.json",
     "mnist_fast.json",
   ];
   const found = [];
   for (const name of candidates) {
-    try {
-      const res = await fetch(`../reports/${name}`, { method: "HEAD" });
-      if (res.ok) found.push(name);
-    } catch (_) {
-      /* ignore */
-    }
-  }
-  // Also try /reports from web server cwd variants
-  if (!found.length) {
-    for (const name of candidates) {
+    for (const base of [`../reports/${name}`, `/reports/${name}`]) {
       try {
-        const res = await fetch(`/reports/${name}`, { method: "HEAD" });
-        if (res.ok) found.push(name);
+        const res = await fetch(base, { method: "HEAD" });
+        if (res.ok) {
+          found.push(name);
+          break;
+        }
       } catch (_) {}
     }
   }
@@ -395,8 +527,7 @@ async function initSamples() {
   select.addEventListener("change", async () => {
     const name = select.value;
     if (!name) return;
-    const urls = [`../reports/${name}`, `/reports/${name}`, `reports/${name}`];
-    for (const url of urls) {
+    for (const url of [`../reports/${name}`, `/reports/${name}`, `reports/${name}`]) {
       try {
         const res = await fetch(url);
         if (res.ok) {

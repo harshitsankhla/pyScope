@@ -101,3 +101,11 @@ main { padding: 1rem 1.5rem 2rem; }
   display: inline-block; padding: 0.15rem 0.5rem; border-radius: 999px;
   background: rgba(110,168,255,0.15); color: var(--accent); font-size: 0.75rem; font-weight: 600;
 }
+
+.check { display: inline-flex; align-items: center; gap: 0.35rem; color: var(--muted); font-size: 0.85rem; }
+.check input { accent-color: var(--accent); }
+.user-tag { color: #7ddecb; font-size: 0.72rem; font-weight: 600; margin-left: 0.35rem; }
+.lib-tag { color: var(--muted); font-size: 0.72rem; margin-left: 0.35rem; }
+.calls-list { margin: 0.5rem 0 0; padding-left: 1.1rem; color: var(--muted); font-size: 0.85rem; }
+.calls-list li { margin: 0.15rem 0; }
+.calls-list button { background: none; border: none; color: var(--accent); cursor: pointer; padding: 0; font: inherit; }
