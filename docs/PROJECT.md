@@ -1,4 +1,4 @@
-# TraceLens — Project Document
+# pyScope — Project Document
 
 **Status:** Draft for MVP  
 **Platforms:** macOS (primary development), Linux/Ubuntu (supported target)  
@@ -8,7 +8,7 @@
 
 ## 1. Purpose
 
-TraceLens is a utility for **profiling and execution analysis** of programs. It runs a target program, collects timing and resource data, and emits a structured **JSON** report for a web UI (and for CI/headless use).
+pyScope is a utility for **profiling and execution analysis** of programs. It runs a target program, collects timing and resource data, and emits a structured **JSON** report for a web UI (and for CI/headless use).
 
 **Primary goal of early versions:** help users find *real* costs — slow functions and large in-memory objects (e.g. a ~100 MB dict from loading a folder of HD images) — without drowning in noise from prints, logging, or other trivial calls.
 
@@ -78,11 +78,11 @@ Users choose cost vs detail. **README must document expected behavior for each m
 Pass-through invocation so script flags stay unambiguous:
 
 ```bash
-tracelens run [--mode fast|detailed] -- python mycode.py --arg1 value1
+pyscope run [--mode fast|detailed] -- python mycode.py --arg1 value1
 # equivalent forms may be supported later
 ```
 
-- TraceLens flags come before `--`.
+- pyScope flags come before `--`.
 - Everything after `--` is the command to execute.
 
 ### JSON report (consumer contract)
@@ -126,7 +126,7 @@ Implementation may use allow/deny heuristics (module/name patterns) configurable
 ## 5. Architecture and stack
 
 ```
-tracelens CLI (C++)
+pyscope CLI (C++)
   → launches target process
   → Python instrumentation / sampling hooks (Python + Python C API as needed)
   → OS metrics layer (macOS + Linux)
@@ -177,7 +177,7 @@ tracelens CLI (C++)
 
 **In scope**
 
-- C++ CLI: `tracelens run [--mode …] -- <command…>`.
+- C++ CLI: `pyscope run [--mode …] -- <command…>`.
 - Run Python targets on **macOS**; design for Linux portability.
 - Fast mode: usable call tree or samples + durations + process peak RSS + summary.
 - Detailed mode: richer tree + top-N memory/large-object signals.

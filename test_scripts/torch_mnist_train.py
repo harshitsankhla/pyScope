@@ -75,11 +75,11 @@ def train_one_epoch(model, loader, optimizer, device, max_batches: int) -> float
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Tiny MNIST training for TraceLens")
+    parser = argparse.ArgumentParser(description="Tiny MNIST training for pyScope")
     parser.add_argument("--epochs", type=int, default=1)
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--max-batches", type=int, default=40, help="Batches per epoch (keeps runtime bounded)")
-    parser.add_argument("--data-dir", default="/tmp/tracelens_mnist", help="MNIST download/cache dir")
+    parser.add_argument("--data-dir", default="/tmp/pyscope_mnist", help="MNIST download/cache dir")
     parser.add_argument(
         "--device",
         default="auto",

@@ -1,4 +1,4 @@
-# tracelens
+# pyScope
 
 Utility for easy **profiling and execution analysis** of programs.
 
@@ -32,10 +32,10 @@ cmake -S . -B build
 cmake --build build
 ```
 
-Binary: `build/tracelens`  
-Python agent: `python/tracelens` (discovered next to the binary or via `TRACELENS_PYTHONPATH`)
+Binary: `build/pyscope`  
+Python agent: `python/pyscope` (discovered next to the binary or via `PYSCOPE_PYTHONPATH`)
 
-The TraceLens application itself has **no pip dependencies** (stdlib + C++17).
+The pyScope application itself has **no pip dependencies** (stdlib + C++17).
 
 ---
 
@@ -43,18 +43,18 @@ The TraceLens application itself has **no pip dependencies** (stdlib + C++17).
 
 ```bash
 # Fast mode (default)
-./build/tracelens run --output reports/out.json -- python3 myscript.py --flag value
+./build/pyscope run --output reports/out.json -- python3 myscript.py --flag value
 
 # Detailed mode
-./build/tracelens run --mode detailed --output reports/out.json -- python3 myscript.py
+./build/pyscope run --mode detailed --output reports/out.json -- python3 myscript.py
 ```
 
 Everything after `--` is the command to run. MVP supports **Python scripts** only:
 
 ```bash
-tracelens run [options] -- python3 script.py [script args...]
+pyscope run [options] -- python3 script.py [script args...]
 # or
-tracelens run [options] -- path/to/script.py [args...]
+pyscope run [options] -- path/to/script.py [args...]
 ```
 
 ### Options
@@ -105,9 +105,9 @@ The execution graph is a **call hierarchy** (who called whom): wider = more time
 
 ## Multi-module / project code
 
-TraceLens marks frames as **your code** when their source file lives under the **project root**.
+pyScope marks frames as **your code** when their source file lives under the **project root**.
 
-| Situation | How TraceLens treats it |
+| Situation | How pyScope treats it |
 |-----------|-------------------------|
 | Default | Project root = **directory of the entry script** |
 | OOP modules imported from that folder (or subfolders) | **Your code** — show up as first-class blocks (e.g. `worker.heavy`) |
@@ -121,15 +121,15 @@ Examples:
 
 ```bash
 # App layout: app/main.py imports app/worker.py, app/data_mod.py
-./build/tracelens run --mode detailed --output reports/app.json -- \
+./build/pyscope run --mode detailed --output reports/app.json -- \
   python3 app/main.py
 
 # Explicit root + exclude harness dirs when root is wider
-./build/tracelens run --project-root . --exclude-dir test_scripts,tests,.venv -- \
+./build/pyscope run --project-root . --exclude-dir test_scripts,tests,.venv -- \
   python3 app/main.py
 
 # Module form
-./build/tracelens run --project-root path/to/pkg -- python3 -m pkg.main
+./build/pyscope run --project-root path/to/pkg -- python3 -m pkg.main
 ```
 
 Multi-module sample: `test_scripts/multiapp/` (`main.py`, `worker.py`, `data_mod.py`).
@@ -143,13 +143,13 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r test_scripts/requirements.txt
 
-./build/tracelens run --mode fast --output reports/rsa_fast.json -- \
+./build/pyscope run --mode fast --output reports/rsa_fast.json -- \
   .venv/bin/python test_scripts/rsa_crypto.py --rounds 1 --messages 40
 
-./build/tracelens run --mode detailed --output reports/video_detailed.json -- \
+./build/pyscope run --mode detailed --output reports/video_detailed.json -- \
   .venv/bin/python test_scripts/video_frames_memory.py --max-frames 80
 
-./build/tracelens run --mode detailed --output reports/mnist_detailed.json -- \
+./build/pyscope run --mode detailed --output reports/mnist_detailed.json -- \
   .venv/bin/python test_scripts/torch_mnist_train.py --max-batches 30
 ```
 
@@ -166,7 +166,7 @@ Video default path: `/Users/harshit/Scratch/trackerEvaluation/testvideos/test1.m
 
 ## JSON report (schema 1.0)
 
-Top-level fields include: `tracelens_version`, `schema_version`, `mode`, `platform`, `command`, `exit_code`, `summary` (wall/peak RSS/CPU), `tree`, `hotspots`, `memory_hotspots`, `allocation_hotspots`, `device_info`.
+Top-level fields include: `pyscope_version`, `schema_version`, `mode`, `platform`, `command`, `exit_code`, `summary` (wall/peak RSS/CPU), `tree`, `hotspots`, `memory_hotspots`, `allocation_hotspots`, `device_info`.
 
 ---
 

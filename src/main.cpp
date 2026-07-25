@@ -13,7 +13,7 @@ namespace fs = std::filesystem;
 
 static void usage(const char* argv0) {
   std::cerr
-      << "TraceLens — profile program execution and emit JSON\n\n"
+      << "pyScope — profile program execution and emit JSON\n\n"
       << "Usage:\n"
       << "  " << argv0 << " run [options] -- <command> [args...]\n\n"
       << "Options:\n"
@@ -37,7 +37,7 @@ static std::string detect_python_package_root(const fs::path& exe_path) {
       exe_path.parent_path().parent_path(),
   };
   for (const auto& c : candidates) {
-    if (fs::exists(c / "tracelens" / "runner.py")) {
+    if (fs::exists(c / "pyscope" / "runner.py")) {
       return c.string();
     }
   }
@@ -58,7 +58,7 @@ static void append_runner_common(std::vector<std::string>& child_argv,
                                  const std::string& project_root,
                                  const std::string& exclude_dir) {
   child_argv.push_back("-m");
-  child_argv.push_back("tracelens.runner");
+  child_argv.push_back("pyscope.runner");
   child_argv.push_back("--mode");
   child_argv.push_back(mode);
   if (!output.empty()) {
@@ -89,7 +89,7 @@ int main(int argc, char** argv) {
     return 0;
   }
   if (sub != "run") {
-    std::cerr << "tracelens: unknown command '" << sub << "' (try 'run')\n";
+    std::cerr << "pyscope: unknown command '" << sub << "' (try 'run')\n";
     usage(argv[0]);
     return 2;
   }
@@ -111,7 +111,7 @@ int main(int argc, char** argv) {
     if (a == "--mode" && i + 1 < argc) {
       mode = argv[++i];
       if (mode != "fast" && mode != "detailed") {
-        std::cerr << "tracelens: --mode must be fast or detailed\n";
+        std::cerr << "pyscope: --mode must be fast or detailed\n";
         return 2;
       }
     } else if (a == "--output" && i + 1 < argc) {
@@ -126,7 +126,7 @@ int main(int argc, char** argv) {
       usage(argv[0]);
       return 0;
     } else {
-      std::cerr << "tracelens: unknown option: " << a << "\n";
+      std::cerr << "pyscope: unknown option: " << a << "\n";
       usage(argv[0]);
       return 2;
     }
@@ -135,7 +135,7 @@ int main(int argc, char** argv) {
     command.emplace_back(argv[i]);
   }
   if (command.empty()) {
-    std::cerr << "tracelens: missing command after --\n";
+    std::cerr << "pyscope: missing command after --\n";
     usage(argv[0]);
     return 2;
   }
@@ -148,18 +148,18 @@ int main(int argc, char** argv) {
   }
   std::string pkg_root = detect_python_package_root(exe_path);
   if (pkg_root.empty()) {
-    if (const char* env = std::getenv("TRACELENS_PYTHONPATH")) {
+    if (const char* env = std::getenv("PYSCOPE_PYTHONPATH")) {
       pkg_root = env;
     }
   }
-  if (pkg_root.empty() || !fs::exists(fs::path(pkg_root) / "tracelens" / "runner.py")) {
-    std::cerr << "tracelens: could not find python/tracelens package near binary.\n"
-              << "Set TRACELENS_PYTHONPATH to the directory containing the tracelens package.\n";
+  if (pkg_root.empty() || !fs::exists(fs::path(pkg_root) / "pyscope" / "runner.py")) {
+    std::cerr << "pyscope: could not find python/pyscope package near binary.\n"
+              << "Set PYSCOPE_PYTHONPATH to the directory containing the pyscope package.\n";
     return 2;
   }
 
   std::string metrics_path = output.empty()
-                                 ? std::string("/tmp/tracelens_metrics_") + std::to_string(getpid()) + ".json"
+                                 ? std::string("/tmp/pyscope_metrics_") + std::to_string(getpid()) + ".json"
                                  : output + ".native_metrics.json";
 
   std::vector<std::string> child_argv;
@@ -170,12 +170,12 @@ int main(int argc, char** argv) {
     while (idx < command.size() && !command[idx].empty() && command[idx][0] == '-' &&
            command[idx] != "-") {
       if (command[idx] == "-c") {
-        std::cerr << "tracelens: python -c is not supported; pass a script or -m module.\n";
+        std::cerr << "pyscope: python -c is not supported; pass a script or -m module.\n";
         return 2;
       }
       if (command[idx] == "-m") {
         if (idx + 1 >= command.size()) {
-          std::cerr << "tracelens: -m requires a module name\n";
+          std::cerr << "pyscope: -m requires a module name\n";
           return 2;
         }
         module_mode = true;
@@ -199,7 +199,7 @@ int main(int argc, char** argv) {
       }
     } else {
       if (idx >= command.size()) {
-        std::cerr << "tracelens: no script path found in command\n";
+        std::cerr << "pyscope: no script path found in command\n";
         return 2;
       }
       std::string script = command[idx];
@@ -220,9 +220,9 @@ int main(int argc, char** argv) {
       child_argv.push_back(command[j]);
     }
   } else {
-    std::cerr << "tracelens: supports Python scripts and python -m modules. Example:\n"
-              << "  tracelens run -- python3 myscript.py\n"
-              << "  tracelens run --project-root app -- python3 -m app.main\n";
+    std::cerr << "pyscope: supports Python scripts and python -m modules. Example:\n"
+              << "  pyscope run -- python3 myscript.py\n"
+              << "  pyscope run --project-root app -- python3 -m app.main\n";
     return 2;
   }
 
@@ -232,27 +232,27 @@ int main(int argc, char** argv) {
     pythonpath += existing;
   }
   setenv("PYTHONPATH", pythonpath.c_str(), 1);
-  setenv("TRACELENS_MODE", mode.c_str(), 1);
+  setenv("PYSCOPE_MODE", mode.c_str(), 1);
   if (!output.empty()) {
-    setenv("TRACELENS_OUTPUT", output.c_str(), 1);
+    setenv("PYSCOPE_OUTPUT", output.c_str(), 1);
   }
-  setenv("TRACELENS_METRICS_FILE", metrics_path.c_str(), 1);
+  setenv("PYSCOPE_METRICS_FILE", metrics_path.c_str(), 1);
   if (!project_root.empty()) {
-    setenv("TRACELENS_PROJECT_ROOT", project_root.c_str(), 1);
+    setenv("PYSCOPE_PROJECT_ROOT", project_root.c_str(), 1);
   }
   if (!exclude_dir.empty()) {
-    setenv("TRACELENS_EXCLUDE_DIR", exclude_dir.c_str(), 1);
+    setenv("PYSCOPE_EXCLUDE_DIR", exclude_dir.c_str(), 1);
   }
 
   MonitorResult mon = run_and_monitor(child_argv, metrics_path, 50);
 
   if (!output.empty() && mon.peak_rss_bytes > 0) {
     if (!merge_peak_rss(output, mon.peak_rss_bytes)) {
-      std::cerr << "tracelens: warning: could not merge peak RSS into report\n";
+      std::cerr << "pyscope: warning: could not merge peak RSS into report\n";
     }
   }
 
-  if (!metrics_path.empty() && !std::getenv("TRACELENS_KEEP_METRICS")) {
+  if (!metrics_path.empty() && !std::getenv("PYSCOPE_KEEP_METRICS")) {
     std::error_code ec;
     fs::remove(metrics_path, ec);
   }

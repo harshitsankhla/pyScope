@@ -8,10 +8,10 @@ import platform
 import time
 from typing import Any, Optional
 
-from tracelens import __version__
-from tracelens.profiler import SpanNode
-from tracelens.project import ProjectContext, default_project_root
-from tracelens.tree_shape import (
+from pyscope import __version__
+from pyscope.profiler import SpanNode
+from pyscope.project import ProjectContext, default_project_root
+from pyscope.tree_shape import (
     dedupe_memory_hotspots,
     flatten_hotspots_script_first,
     shape_script_tree,
@@ -78,7 +78,7 @@ def build_report(
     mem = dedupe_memory_hotspots(memory_hotspots or [], top_n=15)
 
     report = {
-        "tracelens_version": __version__,
+        "pyscope_version": __version__,
         "schema_version": "1.2",
         "mode": mode,
         "platform": {

@@ -4,7 +4,7 @@
 #include <sstream>
 #include <string>
 
-// Inject or replace "peak_rss_bytes" in a TraceLens JSON report.
+// Inject or replace "peak_rss_bytes" in a pyScope JSON report.
 // Minimal string-based merge to avoid a JSON library dependency.
 bool merge_peak_rss(const std::string& report_path, uint64_t peak_rss) {
   std::ifstream in(report_path);

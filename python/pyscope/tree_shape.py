@@ -6,8 +6,8 @@ import os
 import re
 from typing import Any, Optional
 
-from tracelens.profiler import SpanNode
-from tracelens.project import (
+from pyscope.profiler import SpanNode
+from pyscope.project import (
     ProjectContext,
     default_project_root,
     parse_exclude_dirs,

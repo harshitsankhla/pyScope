@@ -41,7 +41,7 @@ NOISE_FUNCNAMES = frozenset(
 # Modules whose frames are skipped by default.
 NOISE_MODULE_PREFIXES = (
     "logging",
-    "tracelens",
+    "pyscope",
     "importlib",
     "zipimport",
     "_frozen_importlib",

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CPU-heavy RSA encrypt/decrypt workload for TraceLens timing validation."""
+"""CPU-heavy RSA encrypt/decrypt workload for pyScope timing validation."""
 
 from __future__ import annotations
 

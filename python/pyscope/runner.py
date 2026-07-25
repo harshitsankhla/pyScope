@@ -1,4 +1,4 @@
-"""Bootstrap: run a target Python script/module under TraceLens profiling."""
+"""Bootstrap: run a target Python script/module under pyScope profiling."""
 
 from __future__ import annotations
 
@@ -11,9 +11,9 @@ import time
 import traceback
 from typing import Any, Optional
 
-from tracelens.profiler import DetailedProfiler, SamplingProfiler
-from tracelens.report import build_report, read_native_metrics, write_report
-from tracelens.project import default_project_root, parse_exclude_dirs
+from pyscope.profiler import DetailedProfiler, SamplingProfiler
+from pyscope.report import build_report, read_native_metrics, write_report
+from pyscope.project import default_project_root, parse_exclude_dirs
 
 
 def _resource_peak_rss_bytes() -> Optional[int]:
@@ -115,26 +115,26 @@ def run_module(module: str, script_args: list[str]) -> tuple[int, dict[str, Any]
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    parser = argparse.ArgumentParser(prog="tracelens-runner", description="TraceLens Python runner")
-    parser.add_argument("--mode", choices=["fast", "detailed"], default=os.environ.get("TRACELENS_MODE", "fast"))
-    parser.add_argument("--output", default=os.environ.get("TRACELENS_OUTPUT", ""), help="Write JSON report to this path")
+    parser = argparse.ArgumentParser(prog="pyscope-runner", description="pyScope Python runner")
+    parser.add_argument("--mode", choices=["fast", "detailed"], default=os.environ.get("PYSCOPE_MODE", "fast"))
+    parser.add_argument("--output", default=os.environ.get("PYSCOPE_OUTPUT", ""), help="Write JSON report to this path")
     parser.add_argument(
         "--metrics-file",
-        default=os.environ.get("TRACELENS_METRICS_FILE", ""),
+        default=os.environ.get("PYSCOPE_METRICS_FILE", ""),
         help="Native metrics JSON written by C++ monitor",
     )
     parser.add_argument(
         "--project-root",
-        default=os.environ.get("TRACELENS_PROJECT_ROOT", ""),
+        default=os.environ.get("PYSCOPE_PROJECT_ROOT", ""),
         help="Directory of application code (default: directory of entry script)",
     )
     parser.add_argument(
         "--exclude-dir",
-        default=os.environ.get("TRACELENS_EXCLUDE_DIR", ""),
+        default=os.environ.get("PYSCOPE_EXCLUDE_DIR", ""),
         help="Comma-separated dirs under project root to treat as non-app (e.g. test_scripts,tests)",
     )
     parser.add_argument("--sample-interval-ms", type=float, default=5.0, help="Fast-mode sample interval")
-    parser.add_argument("--module", default=os.environ.get("TRACELENS_MODULE", ""), help="Run python -m MODULE")
+    parser.add_argument("--module", default=os.environ.get("PYSCOPE_MODULE", ""), help="Run python -m MODULE")
     parser.add_argument("script", nargs="?", default="", help="Python script path (unless --module)")
     parser.add_argument("script_args", nargs=argparse.REMAINDER, help="Args for the script/module")
     args = parser.parse_args(argv)
@@ -146,13 +146,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     module = (args.module or "").strip()
     script = (args.script or "").strip()
     if not module and not script:
-        print("tracelens: provide a script path or --module", file=sys.stderr)
+        print("pyscope: provide a script path or --module", file=sys.stderr)
         return 2
     if module and script:
-        print("tracelens: use either a script path or --module, not both", file=sys.stderr)
+        print("pyscope: use either a script path or --module, not both", file=sys.stderr)
         return 2
     if script and not os.path.isfile(script):
-        print(f"tracelens: script not found: {script}", file=sys.stderr)
+        print(f"pyscope: script not found: {script}", file=sys.stderr)
         return 2
 
     mode = args.mode
@@ -161,7 +161,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         try:
             script_path = _resolve_module_file(module)
         except FileNotFoundError as e:
-            print(f"tracelens: {e}", file=sys.stderr)
+            print(f"pyscope: {e}", file=sys.stderr)
             return 2
         command = [sys.executable, "-m", module, *script_args]
     else:
@@ -172,7 +172,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     exclude_dirs = parse_exclude_dirs(args.exclude_dir)
 
     if mode == "detailed":
-        if os.environ.get("TRACELENS_TRACEMALLOC") == "1":
+        if os.environ.get("PYSCOPE_TRACEMALLOC") == "1":
             import tracemalloc
 
             tracemalloc.start(1)
@@ -197,12 +197,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     memory_hotspots: list = []
     allocation_hotspots: list = []
     if mode == "detailed":
-        from tracelens.memory import (
+        from pyscope.memory import (
             collect_large_objects,
             collect_tracemalloc_hotspots,
             scan_namespace_objects,
         )
-        from tracelens.tree_shape import dedupe_memory_hotspots
+        from pyscope.tree_shape import dedupe_memory_hotspots
 
         live = profiler.live_object_hotspots(top_n=15) if hasattr(profiler, "live_object_hotspots") else []
         ns_objs = scan_namespace_objects(target_ns, script_path=script_path)
@@ -240,7 +240,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     out_path = args.output or None
     text = write_report(report, out_path)
     if out_path:
-        print(f"tracelens: report written to {out_path}", file=sys.stderr)
+        print(f"pyscope: report written to {out_path}", file=sys.stderr)
     else:
         print(text)
     return exit_code

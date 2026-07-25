@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-test0 — simplest TraceLens demo (stdlib only, no third-party packages).
+test0 — simplest pyScope demo (stdlib only, no third-party packages).
 
 Two functions:
   1) make_big_data  — builds a large list (easy to spot in Memory hotspots)
   2) burn_time      — pure CPU work so Total runtime is ~5 seconds
 
 Run:
-  ./build/tracelens run --mode detailed --output reports/test0_detailed.json -- \\
+  ./build/pyscope run --mode detailed --output reports/test0_detailed.json -- \\
     python3 test_scripts/test0_simple.py
 """
 

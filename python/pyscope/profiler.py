@@ -9,8 +9,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from tracelens.filters import is_noise_frame
-from tracelens.project import ProjectContext
+from pyscope.filters import is_noise_frame
+from pyscope.project import ProjectContext
 
 
 def _now() -> float:
@@ -199,12 +199,12 @@ class DetailedProfiler:
         if not filename or filename.startswith("<frozen"):
             return False
         norm = filename.replace("\\", "/")
-        # Only skip the TraceLens agent package — not repos named "tracelens"
+        # Only skip the pyScope agent package — not repos named "pyscope"
         if (
-            "/python/tracelens/" in norm
-            or "/site-packages/tracelens/" in norm
-            or norm.endswith("/tracelens/runner.py")
-            or norm.endswith("/tracelens/profiler.py")
+            "/python/pyscope/" in norm
+            or "/site-packages/pyscope/" in norm
+            or norm.endswith("/pyscope/runner.py")
+            or norm.endswith("/pyscope/profiler.py")
         ):
             return False
         if is_noise_frame("", funcname, filename):
@@ -242,7 +242,7 @@ class DetailedProfiler:
         tool_id = None
         for candidate in range(0, getattr(mon, "DEBUGGER_ID", 2) + 5):
             try:
-                mon.use_tool_id(candidate, "tracelens")
+                mon.use_tool_id(candidate, "pyscope")
                 tool_id = candidate
                 break
             except Exception:
@@ -426,12 +426,12 @@ class DetailedProfiler:
             return
 
         module, funcname, filename, lineno = _frame_identity(frame)
-        if module.startswith("tracelens"):
+        if module.startswith("pyscope"):
             return
 
         # Track large locals even for some filtered frames (e.g. main)
         if event == "return" and self.track_objects:
-            if not module.startswith("tracelens"):
+            if not module.startswith("pyscope"):
                 self._track_locals(frame, funcname, filename)
 
         if is_noise_frame(module, funcname, filename):
@@ -486,7 +486,7 @@ class SamplingProfiler:
     def start(self) -> None:
         self._start_time = _now()
         self._stop.clear()
-        self._thread = threading.Thread(target=self._loop, name="tracelens-sampler", daemon=True)
+        self._thread = threading.Thread(target=self._loop, name="pyscope-sampler", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
@@ -505,7 +505,7 @@ class SamplingProfiler:
             while frame:
                 module, funcname, filename, _lineno = _frame_identity(frame)
                 frame = frame.f_back
-                if module.startswith("tracelens"):
+                if module.startswith("pyscope"):
                     continue
                 if is_noise_frame(module, funcname, filename):
                     continue

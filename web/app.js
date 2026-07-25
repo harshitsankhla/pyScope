@@ -1,4 +1,4 @@
-/* TraceLens report viewer — schema 1.1 (script-first) */
+/* pyScope report viewer — schema 1.1 (script-first) */
 
 const state = {
   report: null,
