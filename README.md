@@ -15,13 +15,15 @@ Scope and roadmap: **[docs/PROJECT.md](docs/PROJECT.md)**
 | Mode | Default | What to expect |
 |------|---------|----------------|
 | **Fast** | Yes | Lower overhead (stack sampling). Timings, process peak RAM/CPU, bottlenecks by time. Little or no per-object memory detail. |
-| **Detailed** | No | Higher overhead (call instrumentation). Richer call tree plus **top memory hotspots** (large objects / allocation sites by peak size). Capped top-N, not a full heap dump. |
+| **Detailed** | No | Higher overhead (call instrumentation). Richer call tree of **your project code** plus **top memory hotspots**. C/OpenCV/torch work is folded into the calling function’s **self time**. |
+| **Library** | No | Highest overhead. Project call tree plus **C-extension entry points** called from your functions (e.g. `cv2.findChessboardCorners`, `torch.mm`, `numpy.dot`) — no target-code changes. Optional full third-party Python frames via `PYSCOPE_LIBRARY_PYTHON=1`. |
 
-### Both modes
+### All modes
 
 - Focus on **real costs**: slow work and large retained data (e.g. a large dict of video frames).
 - **De-emphasize noise** such as `print` and common logging/import plumbing so they do not dominate the report.
 - Metrics are labeled honestly (**process-level** vs **per-function**).
+- **Library mode** uses `sys.setprofile` (including `c_call` / `c_return`) so it is slower than detailed; use it when you need to split time inside helpers that call OpenCV, PyTorch, SciPy, NumPy, etc.
 
 ---
 
@@ -45,8 +47,11 @@ The pyScope application itself has **no pip dependencies** (stdlib + C++17).
 # Fast mode (default)
 ./build/pyscope run --output reports/out.json -- python3 myscript.py --flag value
 
-# Detailed mode
+# Detailed mode (project code only)
 ./build/pyscope run --mode detailed --output reports/out.json -- python3 myscript.py
+
+# Library mode (project + third-party Python + C-extension APIs)
+./build/pyscope run --mode library --output reports/out.json -- python3 myscript.py
 ```
 
 Everything after `--` is the command to run. MVP supports **Python scripts** only:
@@ -61,7 +66,7 @@ pyscope run [options] -- path/to/script.py [args...]
 
 | Flag | Description |
 |------|-------------|
-| `--mode fast\|detailed` | Fidelity mode (default `fast`) |
+| `--mode fast\|detailed\|library` | Fidelity mode (default `fast`). Use `library` to attribute time to OpenCV/torch/numpy/… entry points |
 | `--output PATH` | Write JSON report to PATH |
 | `--python PATH` | Interpreter when the command is a bare `.py` file (default `python3`) |
 | `--project-root PATH` | Directory treated as **your application code** (default: folder of the entry script) |

@@ -47,7 +47,8 @@ Users choose cost vs detail. **README must document expected behavior for each m
 | Mode | Intent | Typical overhead | What users should expect |
 |------|--------|------------------|---------------------------|
 | **Fast** (default) | Low overhead, actionable overview | Low–moderate | Sampled or light call tree; process peak RSS / CPU; hotspots by time; little or no per-object detail |
-| **Detailed** | Deeper diagnosis | Higher | Richer call tree; selective memory / top large objects or allocation lines; better nesting attribution; still not “every object ever” |
+| **Detailed** | Deeper diagnosis of **app** code | Higher | Richer call tree for project files; selective memory / top large objects; C/library work folded into caller self time |
+| **Library** | Attribute cost to library APIs | Highest | Project frames + Python→C extension entry points (OpenCV, torch, numpy, scipy, …) via `setprofile` `c_call`/`c_return`; no target-code changes. Optional `PYSCOPE_LIBRARY_PYTHON=1` for third-party Python frames |
 
 ### Shared rules (both modes)
 
