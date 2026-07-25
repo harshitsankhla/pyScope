@@ -2,6 +2,10 @@
 
 **Profile Python programs. Find real bottlenecks. Explore results in the browser.**
 
+<p align="center">
+  <img src="docs/images/landing.png" alt="pyScope landing page — open a report, explore Resources, Timeline, and Graph" width="920" />
+</p>
+
 pyScope runs your script, records timing and memory signals, writes a **JSON** report, and opens it in a static web UI—call hierarchy, chronological timeline, and who-calls-whom graph.
 
 | | |
