@@ -64,6 +64,8 @@ tracelens run [options] -- path/to/script.py [args...]
 | `--mode fast\|detailed` | Fidelity mode (default `fast`) |
 | `--output PATH` | Write JSON report to PATH |
 | `--python PATH` | Interpreter when the command is a bare `.py` file (default `python3`) |
+| `--project-root PATH` | Directory treated as **your application code** (default: folder of the entry script) |
+| `--exclude-dir LIST` | Comma-separated subdirs of project root that are **not** app code (e.g. `tests,test_scripts`) |
 
 ---
 
@@ -97,6 +99,40 @@ Open a report JSON via **Open report**, or pick a file from `reports/` when serv
 The execution graph is a **call hierarchy** (who called whom): wider = more time including callees; top rows are your script; click to go deeper. It is **not** left-to-right execution order.
 
 ---
+
+
+---
+
+## Multi-module / project code
+
+TraceLens marks frames as **your code** when their source file lives under the **project root**.
+
+| Situation | How TraceLens treats it |
+|-----------|-------------------------|
+| Default | Project root = **directory of the entry script** |
+| OOP modules imported from that folder (or subfolders) | **Your code** — show up as first-class blocks (e.g. `worker.heavy`) |
+| Third-party / stdlib | **Library code** (folded; optional to show) |
+| Loose scripts in another folder (e.g. repo-level `test_scripts/`) | **Not** under default project root when you profile `app/main.py` — ignored as app code |
+| You point root at the whole repo | Use `--exclude-dir test_scripts,tests,venv` so harness folders are not treated as the product |
+
+**Important:** only **executed** code appears in the graph. Files that sit under the project root but are never imported/run never show up. Classification only affects frames that actually run.
+
+Examples:
+
+```bash
+# App layout: app/main.py imports app/worker.py, app/data_mod.py
+./build/tracelens run --mode detailed --output reports/app.json -- \
+  python3 app/main.py
+
+# Explicit root + exclude harness dirs when root is wider
+./build/tracelens run --project-root . --exclude-dir test_scripts,tests,.venv -- \
+  python3 app/main.py
+
+# Module form
+./build/tracelens run --project-root path/to/pkg -- python3 -m pkg.main
+```
+
+Multi-module sample: `test_scripts/multiapp/` (`main.py`, `worker.py`, `data_mod.py`).
 
 ## Test scripts
 
