@@ -27,62 +27,220 @@
   </header>
 
   <section id="emptyState" class="empty">
-    <h2>Open a pyScope JSON report</h2>
-    <p>Use <code>pyscope run --output report.json -- python script.py</code>, then open the file here.</p>
-    <p class="hint" style="margin-top:1rem">Try <code>test_scripts/test0_simple.py</code> for a ~5s demo with a large object.</p>
+    <div class="home">
+      <div class="home-hero">
+        <p class="home-kicker">Python profiler · macOS &amp; Linux</p>
+        <h2 class="home-title">See where your program spends time and memory</h2>
+        <p class="home-desc">
+          <strong>pyScope</strong> runs a Python program, records call structure and resource signals,
+          and writes a versioned JSON report. Open that report here to explore
+          <strong>resources</strong> (time slices, bottlenecks, memory), a <strong>timeline</strong>
+          (what ran when), and a <strong>call graph</strong> (who calls whom)—including C-extension
+          entry points like OpenCV and NumPy in library mode.
+        </p>
+        <div class="home-drop" id="homeDrop" tabindex="0">
+          <div class="home-drop-icon" aria-hidden="true">⇩</div>
+          <div class="home-drop-title">Drop a report <code>.json</code> here</div>
+          <div class="home-drop-sub">or use <strong>Open report</strong> / <strong>Sample reports</strong> in the top bar</div>
+        </div>
+        <div class="home-cmd-row">
+          <span class="home-meta-label">CLI</span>
+          <code class="home-cmd">pyscope run --mode library --output report.json -- python3 script.py</code>
+        </div>
+      </div>
+
+      <div class="home-gallery" aria-label="Preview of viewer modes">
+        <figure class="home-shot">
+          <svg class="home-shot-art" viewBox="0 0 280 140" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Resources time slices preview">
+            <rect width="280" height="140" rx="10" fill="#0e1628"/>
+            <rect x="12" y="18" width="256" height="22" rx="4" fill="#3d7eff"/>
+            <rect x="12" y="48" width="150" height="22" rx="4" fill="#3dd68c"/>
+            <rect x="168" y="48" width="100" height="22" rx="4" fill="#f0b429"/>
+            <rect x="12" y="78" width="70" height="22" rx="4" fill="#7ddecb"/>
+            <rect x="88" y="78" width="90" height="22" rx="4" fill="#ff7b72"/>
+            <rect x="12" y="108" width="40" height="18" rx="3" fill="#6ea8ff" opacity="0.7"/>
+            <rect x="58" y="108" width="55" height="18" rx="3" fill="#93a0bf" opacity="0.5"/>
+          </svg>
+          <figcaption><strong>Resources</strong> — time slices &amp; hotspots</figcaption>
+        </figure>
+        <figure class="home-shot">
+          <svg class="home-shot-art" viewBox="0 0 280 140" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Timeline preview">
+            <rect width="280" height="140" rx="10" fill="#0e1628"/>
+            <line x1="20" y1="30" x2="260" y2="30" stroke="#2a3858" stroke-width="1"/>
+            <line x1="20" y1="60" x2="260" y2="60" stroke="#2a3858" stroke-width="1"/>
+            <line x1="20" y1="90" x2="260" y2="90" stroke="#2a3858" stroke-width="1"/>
+            <line x1="20" y1="120" x2="260" y2="120" stroke="#2a3858" stroke-width="1"/>
+            <rect x="28" y="20" width="200" height="18" rx="3" fill="#3d7eff"/>
+            <rect x="40" y="50" width="70" height="18" rx="3" fill="#3dd68c"/>
+            <rect x="120" y="50" width="75" height="18" rx="3" fill="#3dd68c"/>
+            <rect x="48" y="80" width="55" height="18" rx="3" fill="#f0b429"/>
+            <rect x="128" y="80" width="60" height="18" rx="3" fill="#f0b429"/>
+            <rect x="200" y="50" width="40" height="18" rx="3" fill="#ff7b72"/>
+          </svg>
+          <figcaption><strong>Timeline</strong> — chronological order</figcaption>
+        </figure>
+        <figure class="home-shot">
+          <svg class="home-shot-art" viewBox="0 0 280 140" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Call graph preview">
+            <rect width="280" height="140" rx="10" fill="#0e1628"/>
+            <defs>
+              <marker id="arr" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
+                <path d="M0,0 L6,3 L0,6 Z" fill="#8eb0e8"/>
+              </marker>
+            </defs>
+            <line x1="78" y1="40" x2="118" y2="40" stroke="#8eb0e8" stroke-width="1.5" marker-end="url(#arr)"/>
+            <line x1="78" y1="45" x2="118" y2="70" stroke="#8eb0e8" stroke-width="1.5" marker-end="url(#arr)"/>
+            <line x1="182" y1="40" x2="210" y2="40" stroke="#8eb0e8" stroke-width="1.5" marker-end="url(#arr)"/>
+            <line x1="182" y1="75" x2="210" y2="100" stroke="#8eb0e8" stroke-width="1.5" marker-end="url(#arr)"/>
+            <rect x="24" y="28" width="54" height="24" rx="5" fill="#3d7eff"/>
+            <rect x="120" y="28" width="62" height="24" rx="5" fill="#3dd68c"/>
+            <rect x="120" y="62" width="62" height="24" rx="5" fill="#3dd68c"/>
+            <rect x="212" y="28" width="48" height="24" rx="5" fill="#f0b429"/>
+            <rect x="212" y="90" width="48" height="24" rx="5" fill="#ff7b72"/>
+            <text x="148" y="58" fill="#c5d4f0" font-size="8" font-family="system-ui">×28</text>
+          </svg>
+          <figcaption><strong>Graph</strong> — who calls whom</figcaption>
+        </figure>
+      </div>
+
+    </div>
+
+    <footer class="credit-bar" role="contentinfo">
+      <div class="credit-bar-inner">
+        <span class="credit-author">Harshit Kumar Sankhla</span>
+        <span class="credit-sep" aria-hidden="true">·</span>
+        <span class="credit-made">Made with</span>
+        <svg class="grok-logo" viewBox="0 0 24 24" width="18" height="18" aria-label="Grok" focusable="false">
+          <title>Grok</title>
+          <path fill="currentColor" fill-rule="evenodd" d="M9.27 15.29l7.978-5.897c.391-.29.95-.177 1.137.272.98 2.369.542 5.215-1.41 7.169-1.951 1.954-4.667 2.382-7.149 1.406l-2.711 1.257c3.889 2.661 8.611 2.003 11.562-.953 2.341-2.344 3.066-5.539 2.388-8.42l.006.007c-.983-4.232.242-5.924 2.75-9.383.06-.082.12-.164.179-.248l-3.301 3.305v-.01L9.267 15.292M7.623 16.723c-2.792-2.67-2.31-6.801.071-9.184 1.761-1.763 4.647-2.483 7.166-1.425l2.705-1.25a7.808 7.808 0 00-1.829-1A8.975 8.975 0 005.984 5.83c-2.533 2.536-3.33 6.436-1.962 9.764 1.022 2.487-.653 4.246-2.34 6.022-.599.63-1.199 1.259-1.682 1.925l7.62-6.815"/>
+        </svg>
+        <span class="credit-grok">Grok 4.5</span>
+        <span class="credit-sep credit-sep-end" aria-hidden="true">·</span>
+        <span class="credit-version">pyScope <strong id="homeVersion">v0.1.0</strong></span>
+      </div>
+    </footer>
   </section>
 
   <main id="app" class="hidden">
-    <section class="summary" id="summary"></section>
+    <div class="app-shell">
+      <section class="summary" id="summary"></section>
 
-    <section class="grid">
-      <div class="chart-column">
-        <div class="panel chart-panel">
-          <div class="panel-head">
-            <h2>Execution graph</h2>
-            <div class="panel-tools">
-              <label>Color by
-                <select id="colorMode">
-                  <option value="total">total time</option>
-                  <option value="self">self time</option>
-                  <option value="memory">memory (if present)</option>
-                </select>
-              </label>
-              <label class="check">
-                <input type="checkbox" id="showLibrary" />
-                Show library code
-              </label>
-              <button id="zoomOutBtn" type="button" class="ghost">Zoom out</button>
+      <div class="view-bar">
+        <div class="view-toggle" role="tablist" aria-label="Profile view">
+          <button type="button" class="view-btn active" id="viewTreeBtn" data-view="tree" role="tab" aria-selected="true">Resources</button>
+          <button type="button" class="view-btn" id="viewTimelineBtn" data-view="timeline" role="tab" aria-selected="false">Timeline</button>
+          <button type="button" class="view-btn" id="viewGraphBtn" data-view="graph" role="tab" aria-selected="false">Graph</button>
+        </div>
+        <div class="view-bar-meta" id="viewBarMeta"></div>
+      </div>
+
+      <div class="app-main">
+        <section class="resources-view" id="treeView">
+          <div class="resources-main">
+            <div class="panel chart-panel">
+              <div class="panel-head">
+                <h2>Time slices</h2>
+                <div class="panel-tools">
+                  <div class="seg-control" role="group" aria-label="Color by">
+                    <span class="seg-label">Color</span>
+                    <button type="button" class="ghost seg-btn active" data-color-mode="total" aria-pressed="true">Total time</button>
+                    <button type="button" class="ghost seg-btn" data-color-mode="self" aria-pressed="false">Self time</button>
+                    <button type="button" class="ghost seg-btn" data-color-mode="memory" aria-pressed="false">Memory</button>
+                  </div>
+                  <label class="check">
+                    <input type="checkbox" id="showLibrary" />
+                    Show library code
+                  </label>
+                  <button id="zoomOutBtn" type="button" class="ghost">Zoom out</button>
+                </div>
+              </div>
+              <div id="breadcrumb" class="breadcrumb"></div>
+              <div id="icicle" class="icicle"></div>
+            </div>
+
+            <div class="hotspot-row">
+              <div class="panel">
+                <div class="panel-head"><h2>Bottlenecks</h2></div>
+                <div id="hotspots" class="list"></div>
+              </div>
+              <div class="panel">
+                <div class="panel-head"><h2>Memory hotspots</h2></div>
+                <div id="memory" class="list"></div>
+                <p class="hint" id="memHint" style="padding:0 1rem 0.75rem"></p>
+              </div>
             </div>
           </div>
-          <div id="breadcrumb" class="breadcrumb"></div>
-          <div id="icicle" class="icicle"></div>
-        </div>
-        <aside class="note-box" id="graphNoteBox" aria-label="How to read the graph">
-          <div class="note-box-label">How to read this</div>
-          <p class="note-box-body" id="graphHint">
-            Your script is at the top. Wider block = more time (including nested calls).
-            Color = cost. Click a block to go deeper. This is call hierarchy (who called whom), not left-to-right run order.
-          </p>
-        </aside>
+
+          <aside class="resources-side">
+            <div class="panel detail-panel-side">
+              <div class="panel-head"><h2>Details</h2></div>
+              <div id="detail" class="detail muted">Select a span in the chart.</div>
+            </div>
+          </aside>
+        </section>
+
+        <section class="timeline-view hidden" id="timelineView">
+          <div class="panel timeline-panel">
+            <div class="panel-head">
+              <h2>Chronological execution</h2>
+              <div class="panel-tools">
+                <label class="check">
+                  <input type="checkbox" id="tlShowLibrary" checked />
+                  Show library / native
+                </label>
+                <button type="button" class="ghost" id="tlZoomOut" title="Zoom out">−</button>
+                <button type="button" class="ghost" id="tlZoomIn" title="Zoom in">+</button>
+                <button type="button" class="ghost" id="tlFit" title="Fit entire run">Fit</button>
+              </div>
+            </div>
+            <div class="timeline-axis" id="tlAxis"></div>
+            <div class="timeline-canvas-wrap" id="tlWrap">
+              <canvas id="tlCanvas"></canvas>
+              <div id="tlTooltip" class="tl-tooltip hidden"></div>
+            </div>
+          </div>
+          <div class="panel detail-panel-wide">
+            <div class="panel-head"><h2>Span details</h2></div>
+            <div id="tlDetail" class="detail detail-spread muted">Click a block on the timeline.</div>
+          </div>
+        </section>
+
+        <section class="graph-view hidden" id="graphView">
+          <div class="panel graph-panel">
+            <div class="panel-head">
+              <h2>Call graph</h2>
+              <div class="panel-tools">
+                <label class="check">
+                  <input type="checkbox" id="cgShowLibrary" checked />
+                  Show library / native
+                </label>
+                <button type="button" class="ghost" id="cgZoomOut" title="Zoom out">−</button>
+                <button type="button" class="ghost" id="cgZoomIn" title="Zoom in">+</button>
+                <button type="button" class="ghost" id="cgFit" title="Fit graph">Fit</button>
+                <button type="button" class="ghost" id="cgClearFocus" title="Clear focus">Clear focus</button>
+              </div>
+            </div>
+            <div class="graph-canvas-wrap" id="cgWrap">
+              <canvas id="cgCanvas"></canvas>
+              <div id="cgTooltip" class="tl-tooltip hidden"></div>
+            </div>
+          </div>
+          <div class="panel detail-panel-fill">
+            <div class="panel-head"><h2>Selection</h2></div>
+            <div id="cgDetail" class="detail detail-spread muted">Click a node or edge.</div>
+          </div>
+        </section>
       </div>
 
-      <div class="side">
-        <div class="panel">
-          <div class="panel-head"><h2>Details</h2></div>
-          <div id="detail" class="detail muted">Select a span in the graph.</div>
+      <footer class="help-bar" id="helpBar" role="note">
+        <div class="help-bar-inner">
+          <span class="help-bar-label">How to read this</span>
+          <p class="help-bar-body" id="helpBarBody">
+            Your script is at the top. Wider block = more time (including nested calls).
+            Color = cost. Click a block to go deeper. This is call hierarchy by cost, not left-to-right run order.
+          </p>
         </div>
-        <div class="panel">
-          <div class="panel-head"><h2>Bottlenecks</h2></div>
-          <div id="hotspots" class="list"></div>
-        </div>
-        <div class="panel">
-          <div class="panel-head"><h2>Memory hotspots</h2></div>
-          <div id="memory" class="list"></div>
-          <p class="hint" id="memHint" style="padding:0 1rem 0.75rem"></p>
-        </div>
-      </div>
-    </section>
+      </footer>
+    </div>
   </main>
 
   <script src="app.js"></script>
