@@ -20,6 +20,7 @@ from pyscope.filters import (
     should_record_c_call,
 )
 from pyscope.project import ProjectContext
+from pyscope.timeline import TimelineRecorder, snapshot_local_names
 
 
 def _now() -> float:
@@ -193,10 +194,11 @@ class DetailedProfiler:
         user_code_only: bool = True,
         track_c_calls: bool = False,
         include_library_python: bool = False,
+        record_timeline: bool = True,
     ) -> None:
         self.root = SpanNode(name="<root>")
-        # stack entries: (node, start_time, token)  token is code id, py key, or c key
-        self._stack: list[tuple[SpanNode, float, Any]] = []
+        # stack entries: (node, start_time, token, timeline_id)
+        self._stack: list[tuple[SpanNode, float, Any, Optional[int]]] = []
         self._active = False
         self.track_objects = track_objects
         self.min_object_bytes = min_object_bytes
@@ -219,6 +221,18 @@ class DetailedProfiler:
             script_path=script_path,
             project_root=project_root,
             exclude_dirs=list(exclude_dirs or []),
+        )
+        max_spans = 100_000
+        try:
+            max_spans = int(os.environ.get("PYSCOPE_TIMELINE_MAX", "100000"))
+        except Exception:
+            pass
+        self.timeline = TimelineRecorder(
+            enabled=record_timeline and os.environ.get("PYSCOPE_NO_TIMELINE", "0") != "1",
+            min_duration_ms=float(os.environ.get("PYSCOPE_TIMELINE_MIN_MS", "0.05")),
+            max_spans=max(1000, max_spans),
+            locals_min_ms=float(os.environ.get("PYSCOPE_TIMELINE_LOCALS_MIN_MS", "1.0")),
+            approx=False,
         )
 
     def _parent_is_user_function(self) -> bool:
@@ -281,6 +295,7 @@ class DetailedProfiler:
 
     def start(self) -> None:
         self._active = True
+        self.timeline.start()
         if self._use_monitoring:
             self._start_monitoring()
         else:
@@ -294,10 +309,48 @@ class DetailedProfiler:
         self._active = False
         end = _now()
         while self._stack:
-            node, start, _ = self._stack.pop()
+            node, start, _token, tl_id = self._stack.pop()
             dt = int((end - start) * 1e9)
             node.inclusive_ns += dt
+            if tl_id is not None:
+                self.timeline.leave(tl_id, force_keep=True)
+        self.timeline.stop()
         self._recompute_exclusive(self.root)
+
+    def _tl_enter(
+        self,
+        *,
+        name: str,
+        filename: str,
+        lineno: int = 0,
+        module: str = "",
+        kind: str = "user",
+    ) -> Optional[int]:
+        is_user = kind == "user" and self.project.is_user_code(filename)
+        if kind == "extension":
+            is_user = False
+        return self.timeline.enter(
+            name=name,
+            filename=filename,
+            lineno=lineno,
+            module=module,
+            kind=kind,
+            is_user=is_user or (kind == "user"),
+        )
+
+    def _tl_leave(
+        self,
+        tl_id: Optional[int],
+        *,
+        frame=None,  # noqa: ANN001
+        is_user: bool = False,
+    ) -> None:
+        if tl_id is None:
+            return
+        names = None
+        if is_user and frame is not None:
+            names = snapshot_local_names(frame)
+        self.timeline.leave(tl_id, locals_names=names)
 
     def _start_monitoring(self) -> None:
         mon = sys.monitoring
@@ -356,18 +409,28 @@ class DetailedProfiler:
         )
         node.calls += 1
         node.lineno = code.co_firstlineno
-        self._stack.append((node, _now(), id(code)))
+        kind = "user" if self.project.is_user_code(filename) else "library"
+        tl_id = self._tl_enter(
+            name=funcname if funcname != "<module>" else name,
+            filename=filename,
+            lineno=code.co_firstlineno,
+            module="",
+            kind=kind,
+        )
+        self._stack.append((node, _now(), id(code), tl_id))
 
     def _on_py_return(self, code, instruction_offset, retval):  # noqa: ANN001
         if not self._active:
             return
         filename = code.co_filename
         funcname = code.co_name
+        ret_frame = None
         if self.track_objects and self._should_record(filename, funcname):
             try:
                 for depth in range(1, 8):
                     fr = sys._getframe(depth)
                     if fr.f_code is code:
+                        ret_frame = fr
                         self._track_locals(fr, funcname, filename)
                         break
             except Exception:
@@ -379,10 +442,17 @@ class DetailedProfiler:
         for i in range(len(self._stack) - 1, -1, -1):
             if self._stack[i][2] == code_id:
                 while len(self._stack) > i + 1:
-                    stale, start, _ = self._stack.pop()
+                    stale, start, _tok, tl = self._stack.pop()
                     stale.inclusive_ns += int((_now() - start) * 1e9)
-                node, start, _ = self._stack.pop()
+                    if tl is not None:
+                        self.timeline.leave(tl, force_keep=True)
+                node, start, _tok, tl_id = self._stack.pop()
                 node.inclusive_ns += int((_now() - start) * 1e9)
+                self._tl_leave(
+                    tl_id,
+                    frame=ret_frame,
+                    is_user=self.project.is_user_code(filename),
+                )
                 return
 
     def _recompute_exclusive(self, node: SpanNode) -> None:
@@ -507,7 +577,7 @@ class DetailedProfiler:
         if not caller_is_user and not under_user_fn:
             # C from unrecorded library Python: require a user ancestor on stack
             has_user_ancestor = any(
-                self.project.is_user_code(n.filename) for n, _, _ in self._stack
+                self.project.is_user_code(n.filename) for n, _, _, _tl in self._stack
             )
             if not has_user_ancestor:
                 return
@@ -530,8 +600,10 @@ class DetailedProfiler:
         while self._stack:
             token = self._stack[-1][2]
             if isinstance(token, tuple) and token[0] == "c":
-                node, start, _ = self._stack.pop()
+                node, start, _tok, tl = self._stack.pop()
                 node.inclusive_ns += int((now - start) * 1e9)
+                if tl is not None:
+                    self.timeline.leave(tl, force_keep=False)
                 continue
             break
 
@@ -547,10 +619,17 @@ class DetailedProfiler:
             lineno=0,
         )
         node.calls += 1
-        self._stack.append((node, now, ("c", id(func), key)))
+        tl_id = self._tl_enter(
+            name=label,
+            filename=filename,
+            lineno=0,
+            module=mod,
+            kind="extension",
+        )
+        self._stack.append((node, now, ("c", id(func), key), tl_id))
 
     def _nearest_python_node(self) -> SpanNode:
-        for node, _, token in reversed(self._stack):
+        for node, _, token, _tl in reversed(self._stack):
             if isinstance(token, tuple) and token[0] == "c":
                 continue
             if _is_extension_filename(node.filename):
@@ -570,14 +649,20 @@ class DetailedProfiler:
                     t = self._stack[i][2]
                     if isinstance(t, tuple) and t[0] == "c" and t[1] == want:
                         while len(self._stack) > i + 1:
-                            stale, start, _ = self._stack.pop()
+                            stale, start, _tok, tl = self._stack.pop()
                             stale.inclusive_ns += int((_now() - start) * 1e9)
-                        node, start, _ = self._stack.pop()
+                            if tl is not None:
+                                self.timeline.leave(tl, force_keep=True)
+                        node, start, _tok, tl_id = self._stack.pop()
                         node.inclusive_ns += int((_now() - start) * 1e9)
+                        if tl_id is not None:
+                            self.timeline.leave(tl_id)
                         return
                 return
-            node, start, _ = self._stack.pop()
+            node, start, _tok, tl_id = self._stack.pop()
             node.inclusive_ns += int((_now() - start) * 1e9)
+            if tl_id is not None:
+                self.timeline.leave(tl_id)
 
     def _profile(self, frame, event, arg):  # noqa: ANN001
         if not self._active:
@@ -623,7 +708,15 @@ class DetailedProfiler:
             )
             node.calls += 1
             node.lineno = lineno
-            self._stack.append((node, _now(), ("py", key)))
+            kind = "user" if self.project.is_user_code(filename) else "library"
+            tl_id = self._tl_enter(
+                name=funcname if funcname != "<module>" else name,
+                filename=filename,
+                lineno=lineno,
+                module=module,
+                kind=kind,
+            )
+            self._stack.append((node, _now(), ("py", key), tl_id))
         elif event == "return":
             if not self._stack:
                 return
@@ -631,25 +724,32 @@ class DetailedProfiler:
             while self._stack:
                 token = self._stack[-1][2]
                 if isinstance(token, tuple) and token[0] == "c":
-                    node, start, _ = self._stack.pop()
+                    node, start, _tok, tl = self._stack.pop()
                     node.inclusive_ns += int((_now() - start) * 1e9)
+                    if tl is not None:
+                        self.timeline.leave(tl)
                     continue
                 break
             if not self._stack:
                 return
-            node, start, stack_key = self._stack[-1]
+            node, start, stack_key, tl_id = self._stack[-1]
             py_key = stack_key[1] if isinstance(stack_key, tuple) and stack_key[0] == "py" else stack_key
             if py_key == key or node.name == name:
                 self._stack.pop()
                 dt = int((_now() - start) * 1e9)
                 node.inclusive_ns += dt
+                self._tl_leave(
+                    tl_id,
+                    frame=frame,
+                    is_user=self.project.is_user_code(filename),
+                )
         return
 
 
 class SamplingProfiler:
     """Periodic stack sampling for fast mode (lower overhead)."""
 
-    def __init__(self, interval_s: float = 0.005) -> None:
+    def __init__(self, interval_s: float = 0.005, record_timeline: bool = True) -> None:
         self.interval_s = interval_s
         self.root = SpanNode(name="<root>")
         self._counts: dict[tuple[str, ...], int] = {}
@@ -660,12 +760,25 @@ class SamplingProfiler:
         self._start_time = 0.0
         self._end_time = 0.0
         self.object_peaks: dict[str, LiveObjectPeak] = {}
+        max_spans = 100_000
+        try:
+            max_spans = int(os.environ.get("PYSCOPE_TIMELINE_MAX", "100000"))
+        except Exception:
+            pass
+        self.timeline = TimelineRecorder(
+            enabled=record_timeline and os.environ.get("PYSCOPE_NO_TIMELINE", "0") != "1",
+            min_duration_ms=float(os.environ.get("PYSCOPE_TIMELINE_MIN_MS", "0.05")),
+            max_spans=max(1000, max_spans),
+            locals_min_ms=1e9,  # no locals in fast mode
+            approx=True,
+        )
 
     def live_object_hotspots(self, top_n: int = 15) -> list[dict[str, Any]]:
         return []
 
     def start(self) -> None:
         self._start_time = _now()
+        self.timeline.start()
         self._stop.clear()
         self._thread = threading.Thread(target=self._loop, name="pyscope-sampler", daemon=True)
         self._thread.start()
@@ -675,30 +788,49 @@ class SamplingProfiler:
         if self._thread:
             self._thread.join(timeout=2.0)
         self._end_time = _now()
+        self.timeline.stop()
         self._build_tree()
 
     def _loop(self) -> None:
+        sample_dt_ms = self.interval_s * 1000.0
         while not self._stop.wait(self.interval_s):
+            sample_t = _now()
             frame = sys._current_frames().get(self._main_thread.ident)  # type: ignore[attr-defined]
             if frame is None:
                 continue
             stack: list[str] = []
+            path_meta: list[dict[str, Any]] = []
             while frame:
-                module, funcname, filename, _lineno = _frame_identity(frame)
+                module, funcname, filename, lineno = _frame_identity(frame)
                 frame = frame.f_back
-                if module.startswith("pyscope"):
+                if module.startswith("pyscope") or is_pyscope_agent_path(filename):
                     continue
                 if is_noise_frame(module, funcname, filename):
                     continue
                 key = _span_key(module, funcname, filename)
                 name = funcname if funcname != "<module>" else (module or "<module>")
                 stack.append(f"{key}\0{name}\0{module}\0{filename}")
+                path_meta.append(
+                    {
+                        "name": funcname if funcname != "<module>" else name,
+                        "filename": filename,
+                        "module": module,
+                        "lineno": lineno,
+                        "kind": "user",
+                        "is_user": True,
+                    }
+                )
             if not stack:
                 continue
             stack = list(reversed(stack))
+            path_meta = list(reversed(path_meta))
             path = tuple(stack)
             self._counts[path] = self._counts.get(path, 0) + 1
             self._samples += 1
+            try:
+                self.timeline.add_sample_path(path_meta, sample_t, sample_dt_ms)
+            except Exception:
+                pass
 
     def _build_tree(self) -> None:
         wall_ns = int(max(self._end_time - self._start_time, 1e-9) * 1e9)

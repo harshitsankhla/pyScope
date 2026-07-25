@@ -232,6 +232,15 @@ def main(argv: Optional[list[str]] = None) -> int:
     if cpu is None:
         cpu = _cpu_time_s()
 
+    timeline_data = None
+    if hasattr(profiler, "timeline") and profiler.timeline is not None:
+        try:
+            timeline_data = profiler.timeline.to_dict(
+                mode=mode, wall_time_ms=wall * 1000.0
+            )
+        except Exception:
+            timeline_data = None
+
     report = build_report(
         mode=mode,
         command=command,
@@ -247,6 +256,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         allocation_hotspots=allocation_hotspots,
         device_info=_device_info(),
         native_metrics=native,
+        timeline=timeline_data,
     )
 
     out_path = args.output or None

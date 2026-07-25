@@ -45,6 +45,7 @@ def build_report(
     allocation_hotspots: Optional[list[dict[str, Any]]] = None,
     device_info: Optional[dict[str, Any]] = None,
     native_metrics: Optional[dict[str, Any]] = None,
+    timeline: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     native = native_metrics or {}
     if peak_rss_bytes is None:
@@ -95,7 +96,7 @@ def build_report(
 
     report = {
         "pyscope_version": __version__,
-        "schema_version": "1.3",
+        "schema_version": "1.4",
         "mode": mode,
         "platform": {
             "system": platform.system(),
@@ -123,6 +124,13 @@ def build_report(
             "graph": "call_tree_icicle",
             "graph_note": graph_note,
             "show_library_default": library_mode,
+            "timeline_available": bool(timeline and timeline.get("spans")),
+            "views": ["call_tree", "timeline"],
+            "timeline_note": (
+                "Time flows left → right. Vertical position is call depth (root on top). "
+                "Each block is one invocation (or an approximate sample segment in fast mode). "
+                "Labels show #k/N call counts. Click a block for details and locals."
+            ),
             "labels": {
                 "wall_time_ms": "Total runtime",
                 "peak_rss_bytes": "Peak memory",
@@ -136,6 +144,14 @@ def build_report(
         "memory_hotspots": mem,
         "allocation_hotspots": allocation_hotspots or [],
         "device_info": device_info or {},
+        "timeline": timeline
+        if timeline is not None
+        else {
+            "schema": "1.0",
+            "spans": [],
+            "span_count": 0,
+            "truncated": False,
+        },
     }
     return report
 

@@ -25,7 +25,7 @@ pyScope is a utility for **profiling and execution analysis** of programs. It ru
 - Support **fidelity modes** (fast vs detailed) with clear expectations documented for users.
 - Filter or de-emphasize **low-value frames** (e.g. `print`, logging helpers) so signal stays high.
 - Surface **large object / allocation hotspots** when in detailed mode (peak sizes, not every tiny allocation).
-- Visualize results in a **web UI**: execution graph (flame/icicle), detail panel, bottlenecks by criticality.
+- Visualize results in a **web UI**: call-tree icicle, chronological timeline flame chart, detail panel, bottlenecks by criticality.
 - Keep collector overhead reasonable; prefer honest approximation over fake precision.
 - Stay portable across **macOS and Linux** (abstract OS metrics behind a small platform layer).
 
