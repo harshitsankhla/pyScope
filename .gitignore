@@ -1,0 +1,11 @@
+.venv/
+build/
+*.o
+.DS_Store
+__pycache__/
+*.pyc
+/tmp/
+*.native_metrics.json
+
+# Generated profile reports (local validation artifacts)
+reports/
