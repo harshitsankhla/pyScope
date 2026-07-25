@@ -9,12 +9,25 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from pyscope.filters import is_noise_frame
+from pyscope.filters import (
+    c_span_label,
+    is_interesting_lib_module,
+    is_noise_frame,
+    is_pyscope_agent_path,
+    is_stdlib_path,
+    is_third_party_path,
+    resolve_c_function,
+    should_record_c_call,
+)
 from pyscope.project import ProjectContext
 
 
 def _now() -> float:
     return time.perf_counter()
+
+
+def _is_extension_filename(filename: str) -> bool:
+    return (filename or "").startswith("<extension")
 
 
 def _frame_identity(frame) -> tuple[str, str, str, int]:
@@ -161,10 +174,11 @@ class LiveObjectPeak:
 
 
 class DetailedProfiler:
-    """Call tree via sys.monitoring (PY_START/PY_RETURN) with setprofile fallback.
+    """Call tree via sys.monitoring (PY_START/PY_RETURN) or setprofile.
 
-    setprofile also receives c_call events and can slow pure-Python loops by 50x+,
-    so monitoring is preferred on Python 3.12+.
+    * detailed (default): monitoring when available; user project frames only.
+    * library mode: setprofile with Python third-party frames + Python→C
+      extension entry points (OpenCV, torch, numpy, scipy, …). Higher overhead.
     """
 
     _TOOL_ID = None
@@ -177,44 +191,93 @@ class DetailedProfiler:
         script_path: str = "",
         exclude_dirs: Optional[list[str]] = None,
         user_code_only: bool = True,
+        track_c_calls: bool = False,
+        include_library_python: bool = False,
     ) -> None:
         self.root = SpanNode(name="<root>")
-        # stack entries: (node, start_time, code_id)
-        self._stack: list[tuple[SpanNode, float, int]] = []
+        # stack entries: (node, start_time, token)  token is code id, py key, or c key
+        self._stack: list[tuple[SpanNode, float, Any]] = []
         self._active = False
         self.track_objects = track_objects
         self.min_object_bytes = min_object_bytes
         # Keyed by object id so the same retained object is not reported many times
         self.object_peaks: dict[int, LiveObjectPeak] = {}
         self._return_counter = 0
-        self._use_monitoring = hasattr(sys, "monitoring")
         self.user_code_only = user_code_only
+        self.track_c_calls = track_c_calls
+        self.include_library_python = include_library_python or (not user_code_only)
+        # library / c_call mode requires setprofile (monitoring has no C-call events)
+        self._use_monitoring = (
+            hasattr(sys, "monitoring") and not track_c_calls and not self.include_library_python
+        )
+        # When including library Python without c_calls, still prefer monitoring if possible
+        if include_library_python and not track_c_calls and hasattr(sys, "monitoring"):
+            self._use_monitoring = True
+        if track_c_calls:
+            self._use_monitoring = False
         self.project = ProjectContext(
             script_path=script_path,
             project_root=project_root,
             exclude_dirs=list(exclude_dirs or []),
         )
 
-    def _should_record(self, filename: str, funcname: str) -> bool:
-        if not filename or filename.startswith("<frozen"):
+    def _parent_is_user_function(self) -> bool:
+        """True if the top of our recorded stack is a user *function* (not module body)."""
+        if not self._stack:
             return False
-        norm = filename.replace("\\", "/")
-        # Only skip the pyScope agent package — not repos named "pyscope"
-        if (
-            "/python/pyscope/" in norm
-            or "/site-packages/pyscope/" in norm
-            or norm.endswith("/pyscope/runner.py")
-            or norm.endswith("/pyscope/profiler.py")
-        ):
+        parent = self._stack[-1][0]
+        if _is_extension_filename(parent.filename):
             return False
-        if is_noise_frame("", funcname, filename):
+        if not self.project.is_user_code(parent.filename):
             return False
-        if self.user_code_only and self.project.project_root:
-            return self.project.is_user_code(filename)
-        # Without a project root, skip obvious stdlib/import plumbing
-        if "importlib" in norm or "/lib/python" in norm:
+        # Module-level frames are usually import-time; skip library children under them
+        raw = parent.name or ""
+        if raw in ("<module>", "__main__") or raw.endswith(".py"):
             return False
         return True
+
+    def _should_record(self, filename: str, funcname: str, module: str = "") -> bool:
+        if not filename or filename.startswith("<frozen"):
+            return False
+        if is_pyscope_agent_path(filename):
+            return False
+        if module.startswith("pyscope"):
+            return False
+        if is_noise_frame(module, funcname, filename):
+            return False
+        if self.user_code_only and not self.include_library_python:
+            if self.project.project_root:
+                return self.project.is_user_code(filename)
+            # Without a project root, skip obvious stdlib/import plumbing
+            return not is_stdlib_path(filename) and "importlib" not in filename.replace("\\", "/")
+        # Library-aware mode: always keep user code
+        if self.project.is_user_code(filename):
+            return True
+        if is_stdlib_path(filename):
+            return False
+        if filename.startswith("<"):
+            return False
+        # Third-party / other library Python: only as direct callees of a user *function*
+        # (avoids drowning the tree in import-time numpy/cv2/torch package init).
+        if not self.include_library_python:
+            return False
+        if funcname in ("<module>",) or funcname in (
+            "__getattr__",
+            "__getattribute__",
+        ):
+            return False
+        try:
+            from pyscope.filters import NOISE_LIB_FUNCNAMES
+
+            if funcname in NOISE_LIB_FUNCNAMES:
+                return False
+        except Exception:
+            pass
+        if not self._parent_is_user_function():
+            return False
+        if is_third_party_path(filename) or not is_stdlib_path(filename):
+            return True
+        return False
 
     def start(self) -> None:
         self._active = True
@@ -419,22 +482,131 @@ class DetailedProfiler:
             except Exception:
                 continue
 
+    def _push_c_span(self, func: Any, caller_frame) -> None:  # noqa: ANN001
+        if not self._stack:
+            return
+        mod, name = resolve_c_function(func)
+        caller_file = caller_frame.f_code.co_filename if caller_frame else ""
+        caller_func = caller_frame.f_code.co_name if caller_frame else ""
+        caller_mod = ""
+        try:
+            caller_mod = caller_frame.f_globals.get("__name__", "") or ""
+        except Exception:
+            pass
+
+        under_user_fn = self._parent_is_user_function()
+        caller_file_is_user = self.project.is_user_code(caller_file)
+        # User function body, or user module body calling an interesting native API
+        # (e.g. top-level `cv.imread` loops — common in scripts).
+        caller_is_user = caller_file_is_user and (
+            caller_func != "<module>" or is_interesting_lib_module(mod)
+        )
+        if under_user_fn:
+            caller_is_user = True
+
+        if not caller_is_user and not under_user_fn:
+            # C from unrecorded library Python: require a user ancestor on stack
+            has_user_ancestor = any(
+                self.project.is_user_code(n.filename) for n, _, _ in self._stack
+            )
+            if not has_user_ancestor:
+                return
+
+        caller_interesting = is_interesting_lib_module(caller_mod) or is_third_party_path(
+            caller_file
+        )
+        if not should_record_c_call(
+            mod,
+            name,
+            caller_is_user=caller_is_user or under_user_fn,
+            caller_is_interesting_lib=caller_interesting,
+        ):
+            return
+
+        # Sequential Python→C calls never nest; only C→Python→C does. We do not
+        # record that intermediate Python here, so close any open C frames first
+        # to avoid false nesting (e.g. imread under numpy.accumulate).
+        now = _now()
+        while self._stack:
+            token = self._stack[-1][2]
+            if isinstance(token, tuple) and token[0] == "c":
+                node, start, _ = self._stack.pop()
+                node.inclusive_ns += int((now - start) * 1e9)
+                continue
+            break
+
+        label = c_span_label(mod, name)
+        filename = f"<extension:{mod}>" if mod else "<extension>"
+        key = f"c:{mod}:{name}"
+        parent = self._nearest_python_node()
+        node = parent.child(
+            key,
+            name=label,
+            module=mod,
+            filename=filename,
+            lineno=0,
+        )
+        node.calls += 1
+        self._stack.append((node, now, ("c", id(func), key)))
+
+    def _nearest_python_node(self) -> SpanNode:
+        for node, _, token in reversed(self._stack):
+            if isinstance(token, tuple) and token[0] == "c":
+                continue
+            if _is_extension_filename(node.filename):
+                continue
+            return node
+        return self.root
+
+    def _pop_c_span(self, func: Any) -> None:
+        if not self._stack:
+            return
+        want = id(func) if func is not None else None
+        token = self._stack[-1][2]
+        if isinstance(token, tuple) and token and token[0] == "c":
+            if want is not None and token[1] != want:
+                # Find matching C frame (rare desync / re-entrancy)
+                for i in range(len(self._stack) - 1, -1, -1):
+                    t = self._stack[i][2]
+                    if isinstance(t, tuple) and t[0] == "c" and t[1] == want:
+                        while len(self._stack) > i + 1:
+                            stale, start, _ = self._stack.pop()
+                            stale.inclusive_ns += int((_now() - start) * 1e9)
+                        node, start, _ = self._stack.pop()
+                        node.inclusive_ns += int((_now() - start) * 1e9)
+                        return
+                return
+            node, start, _ = self._stack.pop()
+            node.inclusive_ns += int((_now() - start) * 1e9)
+
     def _profile(self, frame, event, arg):  # noqa: ANN001
         if not self._active:
             return
+
+        if event == "c_call":
+            if self.track_c_calls:
+                self._push_c_span(arg, frame)
+            return
+        if event in ("c_return", "c_exception"):
+            if self.track_c_calls:
+                self._pop_c_span(arg)
+            return
+
         if event not in ("call", "return"):
             return
 
         module, funcname, filename, lineno = _frame_identity(frame)
-        if module.startswith("pyscope"):
+        if module.startswith("pyscope") or is_pyscope_agent_path(filename):
             return
 
-        # Track large locals even for some filtered frames (e.g. main)
+        # Track large locals on user-ish returns
         if event == "return" and self.track_objects:
-            if not module.startswith("pyscope"):
+            if self.project.is_user_code(filename) or (
+                self.include_library_python and not is_stdlib_path(filename)
+            ):
                 self._track_locals(frame, funcname, filename)
 
-        if is_noise_frame(module, funcname, filename):
+        if not self._should_record(filename, funcname, module):
             return
 
         key = _span_key(module, funcname, filename)
@@ -450,15 +622,24 @@ class DetailedProfiler:
                 lineno=lineno,
             )
             node.calls += 1
-            # keep latest lineno
             node.lineno = lineno
-            self._stack.append((node, _now(), key))
+            self._stack.append((node, _now(), ("py", key)))
         elif event == "return":
             if not self._stack:
                 return
+            # Close any dangling C frames above this Python return
+            while self._stack:
+                token = self._stack[-1][2]
+                if isinstance(token, tuple) and token[0] == "c":
+                    node, start, _ = self._stack.pop()
+                    node.inclusive_ns += int((_now() - start) * 1e9)
+                    continue
+                break
+            if not self._stack:
+                return
             node, start, stack_key = self._stack[-1]
-            # Pop if top matches, else best-effort pop when stack desyncs
-            if stack_key == key or node.name == name:
+            py_key = stack_key[1] if isinstance(stack_key, tuple) and stack_key[0] == "py" else stack_key
+            if py_key == key or node.name == name:
                 self._stack.pop()
                 dt = int((_now() - start) * 1e9)
                 node.inclusive_ns += dt

@@ -17,7 +17,8 @@ static void usage(const char* argv0) {
       << "Usage:\n"
       << "  " << argv0 << " run [options] -- <command> [args...]\n\n"
       << "Options:\n"
-      << "  --mode fast|detailed     Fidelity mode (default: fast)\n"
+      << "  --mode fast|detailed|library  Fidelity mode (default: fast)\n"
+      << "                          library = user + third-party + C extensions\n"
       << "  --output PATH            Write JSON report to PATH\n"
       << "  --python PATH            Python interpreter (default: python3)\n"
       << "  --project-root PATH      App code root (default: entry script directory)\n"
@@ -110,8 +111,8 @@ int main(int argc, char** argv) {
     }
     if (a == "--mode" && i + 1 < argc) {
       mode = argv[++i];
-      if (mode != "fast" && mode != "detailed") {
-        std::cerr << "pyscope: --mode must be fast or detailed\n";
+      if (mode != "fast" && mode != "detailed" && mode != "library") {
+        std::cerr << "pyscope: --mode must be fast, detailed, or library\n";
         return 2;
       }
     } else if (a == "--output" && i + 1 < argc) {

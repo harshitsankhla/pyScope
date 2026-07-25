@@ -116,7 +116,12 @@ def run_module(module: str, script_args: list[str]) -> tuple[int, dict[str, Any]
 
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="pyscope-runner", description="pyScope Python runner")
-    parser.add_argument("--mode", choices=["fast", "detailed"], default=os.environ.get("PYSCOPE_MODE", "fast"))
+    parser.add_argument(
+        "--mode",
+        choices=["fast", "detailed", "library"],
+        default=os.environ.get("PYSCOPE_MODE", "fast"),
+        help="fast=sampling; detailed=user code; library=user+third-party+C extensions",
+    )
     parser.add_argument("--output", default=os.environ.get("PYSCOPE_OUTPUT", ""), help="Write JSON report to this path")
     parser.add_argument(
         "--metrics-file",
@@ -171,16 +176,23 @@ def main(argv: Optional[list[str]] = None) -> int:
     project_root = args.project_root.strip() or default_project_root(script_path)
     exclude_dirs = parse_exclude_dirs(args.exclude_dir)
 
-    if mode == "detailed":
+    if mode in ("detailed", "library"):
         if os.environ.get("PYSCOPE_TRACEMALLOC") == "1":
             import tracemalloc
 
             tracemalloc.start(1)
+        library_mode = mode == "library"
+        # Library mode: project frames + Python→C extension entry points
+        # (cv2/torch/numpy/…). Optional full third-party Python via env.
+        include_lib_py = library_mode and os.environ.get("PYSCOPE_LIBRARY_PYTHON", "0") == "1"
         profiler: DetailedProfiler | SamplingProfiler = DetailedProfiler(
             project_root=project_root,
             script_path=script_path,
             exclude_dirs=exclude_dirs,
+            # Always attribute to project Python frames; library mode adds C entry points.
             user_code_only=True,
+            track_c_calls=library_mode,
+            include_library_python=include_lib_py,
         )
     else:
         profiler = SamplingProfiler(interval_s=max(args.sample_interval_ms, 1.0) / 1000.0)
@@ -196,7 +208,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     memory_hotspots: list = []
     allocation_hotspots: list = []
-    if mode == "detailed":
+    if mode in ("detailed", "library"):
         from pyscope.memory import (
             collect_large_objects,
             collect_tracemalloc_hotspots,
