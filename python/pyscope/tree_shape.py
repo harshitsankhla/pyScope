@@ -32,33 +32,82 @@ def is_user_script_file(filename: str, script_path: str) -> bool:
     return ProjectContext(script_path=script_path).is_user_code(filename)
 
 
+def _file_stem(filename: str) -> str:
+    if not filename or filename.startswith("<"):
+        return ""
+    return os.path.splitext(os.path.basename(filename))[0]
+
+
+def origin_of(node: SpanNode, ctx: ProjectContext) -> str:
+    """Short package/file origin for UI tags (cv2, numpy, utils, calibrate)."""
+    fn = node.filename or ""
+    if fn.startswith("<extension"):
+        mod = (node.module or "").strip()
+        if mod:
+            return mod.split(".", 1)[0]
+        # Labels like cv2.findChessboardCorners
+        name = node.name or ""
+        if "." in name:
+            return name.split(".", 1)[0]
+        return "native"
+    if ctx.is_user_code(fn) and not fn.startswith("<extension"):
+        stem = _file_stem(fn)
+        if stem:
+            return stem
+        if ctx.script_path:
+            return _file_stem(ctx.script_path) or "script"
+        return "app"
+    mod = (node.module or "").strip()
+    if mod:
+        return mod.split(".", 1)[0]
+    stem = _file_stem(fn)
+    if stem:
+        return stem
+    name = node.name or ""
+    if "." in name:
+        return name.split(".", 1)[0]
+    return "lib"
+
+
 def display_label(node: SpanNode, ctx: ProjectContext) -> str:
-    """Human-friendly block label."""
+    """Human-friendly block label.
+
+    User code: ``utils.fn`` / ``calibrate.fn`` (file stem + function).
+    Extensions: keep ``cv2.findChessboardCorners``-style names.
+    """
     raw = node.name or ""
+    if (node.filename or "").startswith("<extension"):
+        return raw
     user = ctx.is_user_code(node.filename)
     if user:
         if raw in ("<module>", "__main__"):
             return ctx.rel_label(node.filename) or os.path.basename(ctx.script_path) or "script"
-        # Multi-file app: qualify with module/file stem when not the entry module
-        stem = os.path.splitext(os.path.basename(node.filename or ""))[0]
-        entry_stem = os.path.splitext(os.path.basename(ctx.script_path or ""))[0]
-        if stem and entry_stem and stem != entry_stem and stem != raw:
+        stem = _file_stem(node.filename or "")
+        # Qualify with source file so utils.foo vs calibrate.foo is obvious
+        if stem and raw and not raw.startswith(stem + ".") and stem != raw:
             return f"{stem}.{raw}"
         return raw
-    # library / other
+    # library / other Python
     mod = (node.module or "").strip()
     base = os.path.basename(node.filename or "")
     if raw in ("<module>",) and mod:
         return mod
     if mod and raw and raw not in ("<module>",):
-        short_mod = mod.split(".")[-1]
-        return f"{short_mod}.{raw}"
+        root = mod.split(".", 1)[0]
+        if raw.startswith(root + "."):
+            return raw
+        return f"{root}.{raw}"
     if base and raw:
+        stem = _file_stem(node.filename or "")
+        if stem:
+            return f"{stem}.{raw}"
         return f"{base}:{raw}"
     return raw or "unknown"
 
 
-def _clone_shallow(node: SpanNode, label: str, *, is_user: bool, kind: str) -> SpanNode:
+def _clone_shallow(
+    node: SpanNode, label: str, *, is_user: bool, kind: str, origin: str = ""
+) -> SpanNode:
     out = SpanNode(
         name=label,
         module=node.module,
@@ -71,13 +120,27 @@ def _clone_shallow(node: SpanNode, label: str, *, is_user: bool, kind: str) -> S
     out._is_user_code = is_user  # type: ignore[attr-defined]
     out._kind = kind  # type: ignore[attr-defined]
     out._raw_name = node.name  # type: ignore[attr-defined]
+    out._origin = origin  # type: ignore[attr-defined]
     return out
 
 
-def _project_node(node: SpanNode, ctx: ProjectContext) -> SpanNode:
+def _is_extension_span(node: SpanNode) -> bool:
+    fn = node.filename or ""
+    return fn.startswith("<extension")
+
+
+def _project_node(node: SpanNode, ctx: ProjectContext, *, expand_library: bool = False) -> SpanNode:
     label = display_label(node, ctx)
-    user = ctx.is_user_code(node.filename)
-    out = _clone_shallow(node, label, is_user=user, kind="user" if user else "library")
+    if _is_extension_span(node):
+        # Prefer the already-qualified C span label (e.g. cv2.cvtColor)
+        label = node.name or label
+        user = False
+        kind = "extension"
+    else:
+        user = ctx.is_user_code(node.filename)
+        kind = "user" if user else "library"
+    origin = origin_of(node, ctx)
+    out = _clone_shallow(node, label, is_user=user, kind=kind, origin=origin)
 
     user_children: list[SpanNode] = []
     lib_ns = 0
@@ -85,12 +148,12 @@ def _project_node(node: SpanNode, ctx: ProjectContext) -> SpanNode:
     lib_subs: list[SpanNode] = []
 
     for child in node.children.values():
-        if ctx.is_user_code(child.filename):
-            user_children.append(_project_node(child, ctx))
+        if ctx.is_user_code(child.filename) and not _is_extension_span(child):
+            user_children.append(_project_node(child, ctx, expand_library=expand_library))
         else:
-            promoted = _extract_user_descendants(child, ctx)
+            promoted = _extract_user_descendants(child, ctx, expand_library=expand_library)
             user_children.extend(promoted)
-            lib_proj = _project_library(child, ctx)
+            lib_proj = _project_library(child, ctx, expand_library=expand_library)
             if lib_proj is not None:
                 lib_subs.append(lib_proj)
                 lib_ns += child.inclusive_ns
@@ -102,54 +165,83 @@ def _project_node(node: SpanNode, ctx: ProjectContext) -> SpanNode:
         out.children[key] = c
 
     if lib_subs:
-        bucket = SpanNode(
-            name="Library code",
-            module="",
-            filename="",
-            lineno=0,
-            calls=lib_calls,
-            inclusive_ns=lib_ns,
-            exclusive_ns=max(0, lib_ns - sum(s.inclusive_ns for s in lib_subs)),
-        )
-        bucket._is_user_code = False  # type: ignore[attr-defined]
-        bucket._kind = "library_bucket"  # type: ignore[attr-defined]
         lib_subs.sort(key=lambda n: n.inclusive_ns, reverse=True)
-        for i, s in enumerate(lib_subs[:25]):
-            bucket.children[f"lib:{i}:{s.name}"] = s
-        other = lib_ns - sum(s.inclusive_ns for s in lib_subs[:25])
-        if other > 0:
-            bucket.children["lib:other"] = SpanNode(
-                name="(other library)",
-                calls=0,
-                inclusive_ns=other,
-                exclusive_ns=other,
+        # Library mode: attach top callees directly under the user function so
+        # OpenCV/torch/etc. are visible without an extra bucket click.
+        if expand_library:
+            for i, s in enumerate(lib_subs[:40]):
+                out.children[f"lib:{i}:{s.name}"] = s
+            other = lib_ns - sum(s.inclusive_ns for s in lib_subs[:40])
+            if other > 0:
+                other_node = SpanNode(
+                    name="(other library)",
+                    calls=0,
+                    inclusive_ns=other,
+                    exclusive_ns=other,
+                )
+                other_node._is_user_code = False  # type: ignore[attr-defined]
+                other_node._kind = "library"  # type: ignore[attr-defined]
+                out.children["lib:other"] = other_node
+        else:
+            bucket = SpanNode(
+                name="Library code",
+                module="",
+                filename="",
+                lineno=0,
+                calls=lib_calls,
+                inclusive_ns=lib_ns,
+                exclusive_ns=max(0, lib_ns - sum(s.inclusive_ns for s in lib_subs)),
             )
-        out.children["library_bucket"] = bucket
+            bucket._is_user_code = False  # type: ignore[attr-defined]
+            bucket._kind = "library_bucket"  # type: ignore[attr-defined]
+            for i, s in enumerate(lib_subs[:25]):
+                bucket.children[f"lib:{i}:{s.name}"] = s
+            other = lib_ns - sum(s.inclusive_ns for s in lib_subs[:25])
+            if other > 0:
+                bucket.children["lib:other"] = SpanNode(
+                    name="(other library)",
+                    calls=0,
+                    inclusive_ns=other,
+                    exclusive_ns=other,
+                )
+            out.children["library_bucket"] = bucket
 
     child_sum = sum(c.inclusive_ns for c in out.children.values())
     out.exclusive_ns = max(0, out.inclusive_ns - child_sum)
     return out
 
 
-def _extract_user_descendants(node: SpanNode, ctx: ProjectContext) -> list[SpanNode]:
+def _extract_user_descendants(
+    node: SpanNode, ctx: ProjectContext, *, expand_library: bool = False
+) -> list[SpanNode]:
     found: list[SpanNode] = []
-    if ctx.is_user_code(node.filename):
-        found.append(_project_node(node, ctx))
+    if ctx.is_user_code(node.filename) and not _is_extension_span(node):
+        found.append(_project_node(node, ctx, expand_library=expand_library))
         return found
     for child in node.children.values():
-        found.extend(_extract_user_descendants(child, ctx))
+        found.extend(_extract_user_descendants(child, ctx, expand_library=expand_library))
     return found
 
 
-def _project_library(node: SpanNode, ctx: ProjectContext) -> Optional[SpanNode]:
-    if ctx.is_user_code(node.filename):
+def _project_library(
+    node: SpanNode, ctx: ProjectContext, *, expand_library: bool = False
+) -> Optional[SpanNode]:
+    if ctx.is_user_code(node.filename) and not _is_extension_span(node):
         return None
-    label = display_label(node, ctx)
-    out = _clone_shallow(node, label, is_user=False, kind="library")
+    if _is_extension_span(node):
+        label = node.name
+        out = _clone_shallow(
+            node, label, is_user=False, kind="extension", origin=origin_of(node, ctx)
+        )
+    else:
+        label = display_label(node, ctx)
+        out = _clone_shallow(
+            node, label, is_user=False, kind="library", origin=origin_of(node, ctx)
+        )
     for child in node.children.values():
-        if ctx.is_user_code(child.filename):
+        if ctx.is_user_code(child.filename) and not _is_extension_span(child):
             continue
-        sub = _project_library(child, ctx)
+        sub = _project_library(child, ctx, expand_library=expand_library)
         if sub is not None:
             out.children[f"l:{sub.name}:{len(out.children)}"] = sub
     child_sum = sum(c.inclusive_ns for c in out.children.values())
@@ -187,7 +279,14 @@ def find_script_entry(root: SpanNode, ctx: ProjectContext) -> Optional[SpanNode]
     return max(matches, key=lambda n: n.inclusive_ns)
 
 
-def shape_script_tree(root: SpanNode, script_path: str = "", project_root: str = "", exclude_dirs: Optional[list[str]] = None) -> SpanNode:
+def shape_script_tree(
+    root: SpanNode,
+    script_path: str = "",
+    project_root: str = "",
+    exclude_dirs: Optional[list[str]] = None,
+    *,
+    expand_library: bool = False,
+) -> SpanNode:
     ctx = ProjectContext(
         script_path=script_path,
         project_root=project_root,
@@ -199,13 +298,18 @@ def shape_script_tree(root: SpanNode, script_path: str = "", project_root: str =
     if entry is None:
         shaped = SpanNode(name=title or "<script>", inclusive_ns=root.inclusive_ns)
         shaped._is_user_code = True  # type: ignore[attr-defined]
+        shaped._kind = "user"  # type: ignore[attr-defined]
+        shaped._origin = _file_stem(ctx.script_path) or "script"  # type: ignore[attr-defined]
         shaped.children["raw"] = root
         return shaped
 
-    projected = _project_node(entry, ctx)
+    projected = _project_node(entry, ctx, expand_library=expand_library)
     if entry.name in ("<module>", "__main__") or getattr(entry, "module", "") in ("__main__",):
         projected.name = title
     projected._is_user_code = True  # type: ignore[attr-defined]
+    projected._kind = "user"  # type: ignore[attr-defined]
+    if not getattr(projected, "_origin", None):
+        projected._origin = _file_stem(ctx.script_path) or origin_of(entry, ctx)  # type: ignore[attr-defined]
     return projected
 
 
@@ -222,6 +326,7 @@ def span_to_ui_dict(
         ctx = ProjectContext(script_path=script_path, project_root=project_root, exclude_dirs=exclude_dirs or [])
     is_user = bool(getattr(node, "_is_user_code", ctx.is_user_code(node.filename)))
     kind = getattr(node, "_kind", "user" if is_user else "library")
+    origin = getattr(node, "_origin", None) or origin_of(node, ctx)
     kids_sorted = sorted(node.children.values(), key=lambda c: c.inclusive_ns, reverse=True)
     children_out = []
     if depth < max_depth:
@@ -242,6 +347,7 @@ def span_to_ui_dict(
         "self_ms": round(node.exclusive_ns / 1e6, 3),
         "is_user_code": is_user,
         "kind": kind,
+        "origin": origin,
         "children": children_out,
     }
 
@@ -252,6 +358,8 @@ def flatten_hotspots_script_first(
     project_root: str = "",
     exclude_dirs: Optional[list[str]] = None,
     top_n: int = 25,
+    *,
+    library_mode: bool = False,
 ) -> list[dict[str, Any]]:
     ctx = ProjectContext(script_path=script_path, project_root=project_root, exclude_dirs=exclude_dirs or [])
     rows: list[dict[str, Any]] = []
@@ -259,8 +367,16 @@ def flatten_hotspots_script_first(
     def walk(node: SpanNode, depth: int) -> None:
         if node.name not in ("<root>",):
             user = bool(getattr(node, "_is_user_code", ctx.is_user_code(node.filename)))
+            kind = getattr(node, "_kind", "user" if user else "library")
+            origin = getattr(node, "_origin", None) or origin_of(node, ctx)
             if node.name == "Library code":
                 user = False
+                kind = "library_bucket"
+                origin = "lib"
+            if _is_extension_span(node):
+                user = False
+                kind = "extension"
+                origin = origin_of(node, ctx)
             rows.append(
                 {
                     "name": node.name,
@@ -274,6 +390,8 @@ def flatten_hotspots_script_first(
                     "depth": depth,
                     "criticality": round(node.exclusive_ns / 1e6, 3),
                     "is_user_code": user,
+                    "kind": kind,
+                    "origin": origin,
                 }
             )
         for child in node.children.values():
@@ -282,6 +400,9 @@ def flatten_hotspots_script_first(
     walk(root, 0)
 
     def sort_key(r: dict[str, Any]) -> tuple:
+        # Library mode: pure cost ranking so extension/lib frames can top the list.
+        if library_mode:
+            return (-r.get("self_ms", 0), -r.get("duration_ms", 0))
         return (0 if r.get("is_user_code") else 1, -r.get("self_ms", 0))
 
     rows.sort(key=sort_key)

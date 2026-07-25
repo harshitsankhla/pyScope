@@ -62,11 +62,13 @@ def build_report(
         exclude_dirs=exclude_dirs,
     )
 
+    library_mode = mode == "library"
     shaped = shape_script_tree(
         root,
         script_path=ctx.script_path,
         project_root=ctx.project_root,
         exclude_dirs=ctx.exclude_dirs,
+        expand_library=library_mode,
     )
     tree = span_to_ui_dict(shaped, ctx=ctx)
     hotspots = flatten_hotspots_script_first(
@@ -74,12 +76,26 @@ def build_report(
         script_path=ctx.script_path,
         project_root=ctx.project_root,
         exclude_dirs=ctx.exclude_dirs,
+        library_mode=library_mode,
     )
     mem = dedupe_memory_hotspots(memory_hotspots or [], top_n=15)
 
+    graph_note = (
+        "Top rows are your project code under the project root. "
+        "Wider = more time including nested calls. Click to go deeper. "
+        "Call hierarchy (who called whom), not left-to-right order."
+    )
+    if library_mode:
+        graph_note = (
+            "Library mode: your functions plus C-extension entry points "
+            "(e.g. cv2.cvtColor, torch.mm, numpy.dot). Native work appears as "
+            "children of the Python function that called into the library. "
+            "Wider = more time including nested calls."
+        )
+
     report = {
         "pyscope_version": __version__,
-        "schema_version": "1.2",
+        "schema_version": "1.3",
         "mode": mode,
         "platform": {
             "system": platform.system(),
@@ -105,11 +121,8 @@ def build_report(
         },
         "ui_hints": {
             "graph": "call_tree_icicle",
-            "graph_note": (
-                "Top rows are your project code under the project root. "
-                "Wider = more time including nested calls. Click to go deeper. "
-                "Call hierarchy (who called whom), not left-to-right order."
-            ),
+            "graph_note": graph_note,
+            "show_library_default": library_mode,
             "labels": {
                 "wall_time_ms": "Total runtime",
                 "peak_rss_bytes": "Peak memory",
