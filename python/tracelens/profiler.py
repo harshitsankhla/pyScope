@@ -60,7 +60,13 @@ def _estimate_retained_bytes(obj: Any) -> int:
             sample = obj[0]
             if hasattr(sample, "nbytes"):
                 return int(sample.nbytes) * n
+            # bytearray / bytes buffers
+            if isinstance(sample, (bytes, bytearray, memoryview)):
+                # len() is the payload size for bytes/bytearray
+                return sys.getsizeof(obj) + sum(len(x) for x in obj)
             return sys.getsizeof(obj) + n * sys.getsizeof(sample)
+        if isinstance(obj, (bytes, bytearray, memoryview)):
+            return sys.getsizeof(obj)
         return sys.getsizeof(obj)
     except Exception:
         return 0
@@ -149,10 +155,18 @@ class LiveObjectPeak:
     peak_bytes: int
     function: str
     filename: str
+    object_id: int = 0
+    lineno: int = 0
 
 
 class DetailedProfiler:
-    """sys.setprofile based call tree + live large-object peak tracking."""
+    """Call tree via sys.monitoring (PY_START/PY_RETURN) with setprofile fallback.
+
+    setprofile also receives c_call events and can slow pure-Python loops by 50x+,
+    so monitoring is preferred on Python 3.12+.
+    """
+
+    _TOOL_ID = None
 
     def __init__(self, track_objects: bool = True, min_object_bytes: int = 256 * 1024) -> None:
         self.root = SpanNode(name="<root>")
@@ -160,15 +174,23 @@ class DetailedProfiler:
         self._active = False
         self.track_objects = track_objects
         self.min_object_bytes = min_object_bytes
-        self.object_peaks: dict[str, LiveObjectPeak] = {}
+        # Keyed by object id so the same retained object is not reported many times
+        self.object_peaks: dict[int, LiveObjectPeak] = {}
         self._return_counter = 0
+        self._use_monitoring = hasattr(sys, "monitoring")
 
     def start(self) -> None:
         self._active = True
-        sys.setprofile(self._profile)
+        if self._use_monitoring:
+            self._start_monitoring()
+        else:
+            sys.setprofile(self._profile)
 
     def stop(self) -> None:
-        sys.setprofile(None)
+        if self._use_monitoring:
+            self._stop_monitoring()
+        else:
+            sys.setprofile(None)
         self._active = False
         end = _now()
         while self._stack:
@@ -176,6 +198,100 @@ class DetailedProfiler:
             dt = int((end - start) * 1e9)
             node.inclusive_ns += dt
         self._recompute_exclusive(self.root)
+
+    def _start_monitoring(self) -> None:
+        mon = sys.monitoring
+        # Pick a free tool id
+        tool_id = None
+        for candidate in range(0, getattr(mon, "DEBUGGER_ID", 2) + 5):
+            try:
+                mon.use_tool_id(candidate, "tracelens")
+                tool_id = candidate
+                break
+            except Exception:
+                continue
+        if tool_id is None:
+            self._use_monitoring = False
+            sys.setprofile(self._profile)
+            return
+        DetailedProfiler._TOOL_ID = tool_id
+        mon.register_callback(tool_id, mon.events.PY_START, self._on_py_start)
+        mon.register_callback(tool_id, mon.events.PY_RETURN, self._on_py_return)
+        mon.register_callback(tool_id, mon.events.PY_YIELD, self._on_py_return)
+        mon.set_events(tool_id, mon.events.PY_START | mon.events.PY_RETURN | mon.events.PY_YIELD)
+
+    def _stop_monitoring(self) -> None:
+        mon = sys.monitoring
+        tool_id = DetailedProfiler._TOOL_ID
+        if tool_id is None:
+            return
+        try:
+            mon.set_events(tool_id, 0)
+            mon.register_callback(tool_id, mon.events.PY_START, None)
+            mon.register_callback(tool_id, mon.events.PY_RETURN, None)
+            mon.register_callback(tool_id, mon.events.PY_YIELD, None)
+            mon.free_tool_id(tool_id)
+        except Exception:
+            pass
+        DetailedProfiler._TOOL_ID = None
+
+    def _on_py_start(self, code, instruction_offset):  # noqa: ANN001
+        if not self._active:
+            return
+        # Reconstruct a lightweight frame-like view from code object
+        filename = code.co_filename
+        funcname = code.co_name
+        module = code.co_filename  # refined below if possible
+        norm = filename.replace("\\", "/")
+        if "tracelens" in norm and "/tracelens/" in norm or norm.endswith("/tracelens/runner.py"):
+            return
+        if "python/tracelens/" in norm or "python\\tracelens\\" in filename:
+            return
+        # module name unknown cheaply; use '' and filename for identity
+        module_name = ""
+        if is_noise_frame(module_name, funcname, filename):
+            return
+        key = _span_key(module_name, funcname, filename)
+        name = funcname if funcname != "<module>" else (module_name or "<module>")
+        parent = self._stack[-1][0] if self._stack else self.root
+        node = parent.child(
+            key,
+            name=name,
+            module=module_name,
+            filename=filename,
+            lineno=code.co_firstlineno,
+        )
+        node.calls += 1
+        node.lineno = code.co_firstlineno
+        self._stack.append((node, _now(), key))
+
+    def _on_py_return(self, code, instruction_offset, retval):  # noqa: ANN001
+        if not self._active:
+            return
+        filename = code.co_filename
+        funcname = code.co_name
+        if self.track_objects:
+            try:
+                # Walk a few frames to find the returning code and scan its locals
+                for depth in range(1, 6):
+                    fr = sys._getframe(depth)
+                    if fr.f_code is code:
+                        self._track_locals(fr, funcname, filename)
+                        break
+            except Exception:
+                pass
+        if is_noise_frame("", funcname, filename):
+            # still pop if we pushed? noise frames are not pushed on start
+            return
+        key = _span_key("", funcname, filename)
+        if not self._stack:
+            return
+        node, start, stack_key = self._stack[-1]
+        # Match by key or function name (module blank in monitoring path)
+        if stack_key == key or node.name == funcname or node.filename == filename:
+            self._stack.pop()
+            dt = int((_now() - start) * 1e9)
+            node.inclusive_ns += dt
 
     def _recompute_exclusive(self, node: SpanNode) -> None:
         for child in node.children.values():
@@ -194,7 +310,9 @@ class DetailedProfiler:
                     "peak_bytes": p.peak_bytes,
                     "function": p.function,
                     "filename": p.filename,
+                    "lineno": p.lineno,
                     "source": "live_locals",
+                    "object_id": p.object_id,
                 }
             )
         return out
@@ -204,6 +322,7 @@ class DetailedProfiler:
         # Always inspect on returns from user-ish frames; cheap filters inside
         try:
             locals_dict = frame.f_locals
+            lineno = int(getattr(frame, "f_lineno", 0) or 0)
         except Exception:
             return
         # Avoid pathological frames
@@ -225,10 +344,10 @@ class DetailedProfiler:
                         if not (obj and hasattr(next(iter(obj.values()), None), "nbytes")):
                             continue
                 elif isinstance(obj, list):
-                    if len(obj) < 16 and not (
-                        obj and hasattr(obj[0], "nbytes")
-                    ):
+                    if len(obj) < 8:
                         continue
+                elif isinstance(obj, (bytes, bytearray, memoryview)):
+                    pass
                 elif not (hasattr(obj, "nbytes") or type(obj).__name__ == "Tensor"):
                     continue
                 size = _estimate_retained_bytes(obj)
@@ -244,20 +363,29 @@ class DetailedProfiler:
                         if hasattr(sample, "shape"):
                             hint = f"{name}=dict(len={len(obj)}, value_shape={sample.shape})"
                 elif isinstance(obj, list):
-                    hint = f"{name}=list(len={len(obj)})"
+                    sample = obj[0] if obj else None
+                    if sample is not None and isinstance(sample, (bytes, bytearray)):
+                        hint = f"{name}=list(len={len(obj)}, item_bytes≈{len(sample)})"
+                    else:
+                        hint = f"{name}=list(len={len(obj)})"
                 elif hasattr(obj, "shape"):
                     hint = f"{name}={typ}(shape={getattr(obj, 'shape', None)})"
                 else:
                     hint = f"{name}={typ}"
-                key = f"{funcname}:{name}:{full_type}"
-                prev = self.object_peaks.get(key)
-                if prev is None or size > prev.peak_bytes:
-                    self.object_peaks[key] = LiveObjectPeak(
+                oid = id(obj)
+                prev = self.object_peaks.get(oid)
+                # Prefer a named binding in a user-looking function if sizes match
+                if prev is None or size > prev.peak_bytes or (
+                    size >= prev.peak_bytes and "=" in hint and "=" not in prev.name
+                ):
+                    self.object_peaks[oid] = LiveObjectPeak(
                         name=hint,
                         type=full_type,
-                        peak_bytes=size,
+                        peak_bytes=max(size, prev.peak_bytes if prev else 0),
                         function=funcname,
                         filename=filename,
+                        object_id=oid,
+                        lineno=lineno,
                     )
             except Exception:
                 continue

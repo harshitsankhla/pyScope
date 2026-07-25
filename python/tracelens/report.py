@@ -10,34 +10,12 @@ from typing import Any, Optional
 
 from tracelens import __version__
 from tracelens.profiler import SpanNode
-
-
-def flatten_hotspots(root: SpanNode, top_n: int = 25) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-
-    def walk(node: SpanNode, depth: int) -> None:
-        if node.name != "<root>":
-            rows.append(
-                {
-                    "name": node.name,
-                    "module": node.module,
-                    "filename": node.filename,
-                    "lineno": node.lineno,
-                    "calls": node.calls,
-                    "duration_ms": round(node.inclusive_ns / 1e6, 3),
-                    "self_ms": round(node.exclusive_ns / 1e6, 3),
-                    "depth": depth,
-                    "criticality": round(node.exclusive_ns / 1e6, 3),
-                }
-            )
-        for child in node.children.values():
-            walk(child, depth + 1)
-
-    walk(root, 0)
-    rows.sort(key=lambda r: r["self_ms"], reverse=True)
-    for i, row in enumerate(rows[:top_n]):
-        row["rank"] = i + 1
-    return rows[:top_n]
+from tracelens.tree_shape import (
+    dedupe_memory_hotspots,
+    flatten_hotspots_script_first,
+    shape_script_tree,
+    span_to_ui_dict,
+)
 
 
 def read_native_metrics(path: Optional[str]) -> dict[str, Any]:
@@ -57,6 +35,7 @@ def build_report(
     exit_code: int,
     wall_time_s: float,
     root: SpanNode,
+    script_path: str = "",
     peak_rss_bytes: Optional[int] = None,
     cpu_time_s: Optional[float] = None,
     memory_hotspots: Optional[list[dict[str, Any]]] = None,
@@ -70,11 +49,16 @@ def build_report(
     if cpu_time_s is None and "cpu_time_s" in native:
         cpu_time_s = native.get("cpu_time_s")
 
-    tree = root.to_dict()
-    # Prefer first real child as tree root for UI if single module entry
+    script_path = script_path or ""
+    shaped = shape_script_tree(root, script_path)
+    # Inclusive time on shaped root should reflect wall-ish work under script
+    tree = span_to_ui_dict(shaped, script_path)
+    hotspots = flatten_hotspots_script_first(shaped, script_path)
+    mem = dedupe_memory_hotspots(memory_hotspots or [], top_n=15)
+
     report = {
         "tracelens_version": __version__,
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "mode": mode,
         "platform": {
             "system": platform.system(),
@@ -83,6 +67,7 @@ def build_report(
             "python": platform.python_version(),
         },
         "command": command,
+        "script_path": script_path,
         "exit_code": exit_code,
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "summary": {
@@ -95,9 +80,23 @@ def build_report(
                 "span_durations": "per-function",
             },
         },
+        "ui_hints": {
+            "graph": "call_tree_icicle",
+            "graph_note": (
+                "Top rows are your script. Wider = more time including nested calls. "
+                "Click to go deeper. This is call hierarchy (who called whom), not left-to-right order."
+            ),
+            "labels": {
+                "wall_time_ms": "Total runtime",
+                "peak_rss_bytes": "Peak memory",
+                "cpu_time_ms": "CPU used",
+                "mode": "Profile mode",
+                "exit_code": "Exit status",
+            },
+        },
         "tree": tree,
-        "hotspots": flatten_hotspots(root),
-        "memory_hotspots": memory_hotspots or [],
+        "hotspots": hotspots,
+        "memory_hotspots": mem,
         "allocation_hotspots": allocation_hotspots or [],
         "device_info": device_info or {},
     }

@@ -62,6 +62,8 @@ def describe_object(obj: Any) -> dict[str, Any]:
                 name_hint = f"dict(len={len(obj)}, value_shape={getattr(sample, 'shape', None)})"
     elif isinstance(obj, list):
         name_hint = f"list(len={len(obj)})"
+        if obj and isinstance(obj[0], (bytes, bytearray)):
+            name_hint = f"list(len={len(obj)}, item_bytes≈{len(obj[0])})"
     elif hasattr(obj, "shape"):
         name_hint = f"{typename}(shape={getattr(obj, 'shape', None)})"
     else:
@@ -168,3 +170,59 @@ def collect_tracemalloc_hotspots(top_n: int = 15) -> list[dict[str, Any]]:
             }
         )
     return results
+
+
+def scan_namespace_objects(
+    namespace: dict,
+    min_bytes: int = 256 * 1024,
+    top_n: int = 15,
+    script_path: str = "",
+) -> list[dict[str, Any]]:
+    """Inspect a script namespace (e.g. runpy result) for large retained objects."""
+    if not namespace:
+        return []
+    found: list[dict[str, Any]] = []
+    filename = script_path or str(namespace.get("__file__", "") or "")
+    for name, obj in list(namespace.items()):
+        if name.startswith("__"):
+            continue
+        try:
+            if isinstance(obj, dict) and len(obj) >= 8:
+                info = describe_object(obj)
+            elif isinstance(obj, list) and len(obj) >= 8:
+                info = describe_object(obj)
+            elif hasattr(obj, "nbytes"):
+                info = describe_object(obj)
+            elif isinstance(obj, (bytes, bytearray)) and len(obj) >= min_bytes:
+                info = {
+                    "type": type(obj).__name__,
+                    "name_hint": f"{name}={type(obj).__name__}(len={len(obj)})",
+                    "peak_bytes": sys.getsizeof(obj),
+                    "shallow_bytes": sys.getsizeof(obj),
+                }
+            else:
+                continue
+            if info.get("peak_bytes", 0) < min_bytes and not (
+                isinstance(obj, list) and len(obj) >= 32
+            ):
+                # still re-estimate lists of buffers
+                if isinstance(obj, list) and obj and isinstance(obj[0], (bytes, bytearray)):
+                    info["peak_bytes"] = sys.getsizeof(obj) + sum(len(x) for x in obj)
+                else:
+                    continue
+            if info.get("peak_bytes", 0) < min_bytes:
+                continue
+            info = dict(info)
+            info["name_hint"] = f"{name}=" + str(info.get("name_hint", type(obj).__name__)).split("=", 1)[-1]
+            if not str(info["name_hint"]).startswith(name):
+                info["name_hint"] = f"{name}={info.get('name_hint')}"
+            info["function"] = "<module>"
+            info["filename"] = filename
+            info["lineno"] = 0
+            info["source"] = "script_namespace"
+            info["object_id"] = id(obj)
+            found.append(info)
+        except Exception:
+            continue
+    found.sort(key=lambda x: x.get("peak_bytes", 0), reverse=True)
+    return found[:top_n]
