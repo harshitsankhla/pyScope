@@ -44,12 +44,32 @@ Everything after `--` is the command you want to profile.
 
 Library mode needs no changes to your code. Native work shows up as spans like `cv2.findChessboardCorners`.
 
+### Reading times under instrumentation
+
+`detailed` and `library` hook **every call and return**, so the run takes longer than it
+would unprofiled — often several times longer for call-heavy code. This is inherent to
+instrumented profiling, not a defect, but it changes how you should read the numbers:
+
+- **Relative cost is trustworthy.** If `process_image` is 70% of the run, that holds.
+- **Absolute wall time is not.** "Total runtime" in an instrumented report includes
+  pyScope's own cost. Use **fast** mode when you need real end-to-end timing.
+- **Overhead is not spread evenly.** It lands per *call*, so a function called a million
+  times looks worse relative to one slow call than it really is. When a hotspot has a
+  huge call count, confirm it against a fast-mode run before optimizing.
+
+Cheapest first when a profiled run is too slow: use `fast`, then `detailed` over `library`,
+then the knobs below.
+
 Optional:
 
 | Variable | Effect |
 |----------|--------|
-| `PYSCOPE_NO_TIMELINE=1` | Skip chronological timeline data |
+| `PYSCOPE_NO_TIMELINE=1` | Skip chronological timeline data (~15% less overhead) |
+| `PYSCOPE_TRACK_LOCALS=0` | Skip large-object discovery in locals; drops memory hotspots |
 | `PYSCOPE_LIBRARY_PYTHON=1` | Also record third-party Python frames (noisier) |
+| `PYSCOPE_TIMELINE_MIN_MS` | Duration floor for a timeline block (default `0.05`) |
+| `PYSCOPE_TIMELINE_MIN_PER_SYMBOL` | Blocks kept per function even when below the floor (default `3`) |
+| `PYSCOPE_TIMELINE_MAX` | Cap on recorded timeline spans (default `100000`) |
 
 ---
 
@@ -87,8 +107,14 @@ python3 -m http.server 8765   # from repo root
 | Tab | What you see |
 |-----|----------------|
 | **Resources** | **Time slices** (hierarchical cost), details, bottlenecks, memory hotspots |
-| **Timeline** | Execution over wall time; each block is one call (`#k/N`); locals on user spans |
+| **Timeline** | Execution over wall time; each block is one call; locals on user spans |
 | **Graph** | Who calls whom; edges labeled `×N`; siblings ordered by first call when timeline data exists |
+
+The timeline is **filtered, not complete**. Calls shorter than
+`PYSCOPE_TIMELINE_MIN_MS` are not drawn, so a function called 1000 times may show
+only a few blocks. Labels say so: `#7 of 1000 (3 shown)` means this is the 7th of
+1000 invocations and 3 of them have blocks. The bar above the chart reports how
+many calls were hidden.
 
 ### Metrics (summary)
 
@@ -138,6 +164,14 @@ pip install -r test_scripts/requirements.txt
 | `video_frames_memory.py` | Large retained structures |
 | `torch_mnist_train.py` | Training loop / MPS when available |
 | `multiapp/` | Multi-module layout |
+
+---
+
+## Tests
+
+```bash
+python3 -m unittest discover -s tests
+```
 
 ---
 

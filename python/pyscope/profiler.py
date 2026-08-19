@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import os
 import sys
 import threading
@@ -10,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from pyscope.filters import (
+    NOISE_LIB_FUNCNAMES,
     c_span_label,
     is_interesting_lib_module,
     is_noise_frame,
@@ -21,6 +23,12 @@ from pyscope.filters import (
 )
 from pyscope.project import ProjectContext
 from pyscope.timeline import TimelineRecorder, snapshot_local_names
+
+# Cached verdicts for _should_record. IF_USER_PARENT depends on the live stack
+# and so is resolved per event rather than cached.
+_RECORD_YES = "yes"
+_RECORD_NO = "no"
+_RECORD_IF_USER_PARENT = "parent"
 
 
 def _now() -> float:
@@ -48,8 +56,35 @@ def _span_key(module: str, funcname: str, filename: str) -> str:
     return funcname
 
 
+def _sampled_item_bytes(seq: list, n: int, probes: int = 8) -> int:
+    """Mean payload size of up to ``probes`` elements spread across ``seq``.
+
+    Estimating from samples keeps this O(1) in the length of the container. A full
+    scan would be O(n) per call, and this runs on every return from the function
+    holding the container — so a loop appending to a list would cost O(n^2) overall.
+    """
+    step = max(1, n // probes)
+    total = 0
+    taken = 0
+    for i in range(0, n, step):
+        if taken >= probes:
+            break
+        try:
+            total += len(seq[i])
+        except Exception:
+            continue
+        taken += 1
+    if not taken:
+        return 0
+    return total // taken
+
+
 def _estimate_retained_bytes(obj: Any) -> int:
-    """Cheap size estimate for hotspot tracking during profiling."""
+    """Cheap size estimate for hotspot tracking during profiling.
+
+    Must stay O(1) in container length: called on every return from the frame
+    that owns the object.
+    """
     try:
         if hasattr(obj, "nbytes"):
             return int(obj.nbytes)  # numpy
@@ -68,6 +103,10 @@ def _estimate_retained_bytes(obj: Any) -> int:
                 return int(sample.nbytes) * n
             if type(sample).__name__ == "Tensor":
                 return int(sample.numel() * sample.element_size()) * n
+            if isinstance(sample, (bytes, bytearray, memoryview)):
+                # islice, not list(), so this stays O(probes) rather than O(n)
+                probe = list(itertools.islice(obj.values(), 8))
+                return sys.getsizeof(obj) + _sampled_item_bytes(probe, len(probe)) * n
             # shallow fallback scaled
             return sys.getsizeof(obj) + n * sys.getsizeof(sample)
         if isinstance(obj, list) and obj:
@@ -75,10 +114,9 @@ def _estimate_retained_bytes(obj: Any) -> int:
             sample = obj[0]
             if hasattr(sample, "nbytes"):
                 return int(sample.nbytes) * n
-            # bytearray / bytes buffers
+            # bytearray / bytes buffers: len() is the payload size
             if isinstance(sample, (bytes, bytearray, memoryview)):
-                # len() is the payload size for bytes/bytearray
-                return sys.getsizeof(obj) + sum(len(x) for x in obj)
+                return sys.getsizeof(obj) + _sampled_item_bytes(obj, n) * n
             return sys.getsizeof(obj) + n * sys.getsizeof(sample)
         if isinstance(obj, (bytes, bytearray, memoryview)):
             return sys.getsizeof(obj)
@@ -200,11 +238,15 @@ class DetailedProfiler:
         # stack entries: (node, start_time, token, timeline_id)
         self._stack: list[tuple[SpanNode, float, Any, Optional[int]]] = []
         self._active = False
-        self.track_objects = track_objects
+        self.track_objects = track_objects and os.environ.get("PYSCOPE_TRACK_LOCALS", "1") != "0"
         self.min_object_bytes = min_object_bytes
         # Keyed by object id so the same retained object is not reported many times
         self.object_peaks: dict[int, LiveObjectPeak] = {}
         self._return_counter = 0
+        # (filename, funcname, module) -> cached _should_record verdict
+        self._record_cache: dict[tuple[str, str, str], str] = {}
+        # (filename, funcname) -> how many returns we have seen, for scan backoff
+        self._locals_seen: dict[tuple[str, str], int] = {}
         self.user_code_only = user_code_only
         self.track_c_calls = track_c_calls
         self.include_library_python = include_library_python or (not user_code_only)
@@ -233,6 +275,7 @@ class DetailedProfiler:
             max_spans=max(1000, max_spans),
             locals_min_ms=float(os.environ.get("PYSCOPE_TIMELINE_LOCALS_MIN_MS", "1.0")),
             approx=False,
+            min_per_symbol=int(os.environ.get("PYSCOPE_TIMELINE_MIN_PER_SYMBOL", "3")),
         )
 
     def _parent_is_user_function(self) -> bool:
@@ -251,47 +294,61 @@ class DetailedProfiler:
         return True
 
     def _should_record(self, filename: str, funcname: str, module: str = "") -> bool:
+        """Whether this frame becomes a span.
+
+        Split into a cacheable verdict (pure function of the frame's identity) and
+        a stack-dependent tail, so the common case is a single dict lookup instead
+        of repeated path math on every call/return event.
+        """
+        key = (filename, funcname, module)
+        verdict = self._record_cache.get(key)
+        if verdict is None:
+            verdict = self._static_record_verdict(filename, funcname, module)
+            if len(self._record_cache) < 50_000:
+                self._record_cache[key] = verdict
+        if verdict is _RECORD_YES:
+            return True
+        if verdict is _RECORD_NO:
+            return False
+        # _RECORD_IF_USER_PARENT: depends on the live stack, so never cached.
+        return self._parent_is_user_function()
+
+    def _static_record_verdict(self, filename: str, funcname: str, module: str) -> str:
         if not filename or filename.startswith("<frozen"):
-            return False
+            return _RECORD_NO
         if is_pyscope_agent_path(filename):
-            return False
+            return _RECORD_NO
         if module.startswith("pyscope"):
-            return False
+            return _RECORD_NO
         if is_noise_frame(module, funcname, filename):
-            return False
+            return _RECORD_NO
         if self.user_code_only and not self.include_library_python:
             if self.project.project_root:
-                return self.project.is_user_code(filename)
+                return _RECORD_YES if self.project.is_user_code(filename) else _RECORD_NO
             # Without a project root, skip obvious stdlib/import plumbing
-            return not is_stdlib_path(filename) and "importlib" not in filename.replace("\\", "/")
+            plain = not is_stdlib_path(filename) and "importlib" not in filename.replace("\\", "/")
+            return _RECORD_YES if plain else _RECORD_NO
         # Library-aware mode: always keep user code
         if self.project.is_user_code(filename):
-            return True
+            return _RECORD_YES
         if is_stdlib_path(filename):
-            return False
+            return _RECORD_NO
         if filename.startswith("<"):
-            return False
+            return _RECORD_NO
         # Third-party / other library Python: only as direct callees of a user *function*
         # (avoids drowning the tree in import-time numpy/cv2/torch package init).
         if not self.include_library_python:
-            return False
+            return _RECORD_NO
         if funcname in ("<module>",) or funcname in (
             "__getattr__",
             "__getattribute__",
         ):
-            return False
-        try:
-            from pyscope.filters import NOISE_LIB_FUNCNAMES
-
-            if funcname in NOISE_LIB_FUNCNAMES:
-                return False
-        except Exception:
-            pass
-        if not self._parent_is_user_function():
-            return False
+            return _RECORD_NO
+        if funcname in NOISE_LIB_FUNCNAMES:
+            return _RECORD_NO
         if is_third_party_path(filename) or not is_stdlib_path(filename):
-            return True
-        return False
+            return _RECORD_IF_USER_PARENT
+        return _RECORD_NO
 
     def start(self) -> None:
         self._active = True
@@ -424,19 +481,21 @@ class DetailedProfiler:
             return
         filename = code.co_filename
         funcname = code.co_name
+        if not self._should_record(filename, funcname):
+            return
         ret_frame = None
-        if self.track_objects and self._should_record(filename, funcname):
+        # Walking back to the returning frame is only worth it when we will
+        # actually read its locals, so check the scan budget first.
+        if self.track_objects and self._should_scan_locals(filename, funcname):
             try:
                 for depth in range(1, 8):
                     fr = sys._getframe(depth)
                     if fr.f_code is code:
                         ret_frame = fr
-                        self._track_locals(fr, funcname, filename)
+                        self._track_locals_now(fr, funcname, filename)
                         break
             except Exception:
                 pass
-        if not self._should_record(filename, funcname):
-            return
         code_id = id(code)
         # Exact match by code object id; close any mismatched frames above
         for i in range(len(self._stack) - 1, -1, -1):
@@ -479,7 +538,31 @@ class DetailedProfiler:
             )
         return out
 
+    def _should_scan_locals(self, filename: str, funcname: str) -> bool:
+        """Rate-limit locals inspection for hot functions.
+
+        Reading ``frame.f_locals`` materializes a dict on every access, so scanning
+        every return from a function called thousands of times in a loop is a large
+        share of profiling overhead. Peak sizes still land because retained
+        containers grow monotonically — we just sample the growth curve instead of
+        reading every point on it.
+        """
+        key = (filename, funcname)
+        seen = self._locals_seen.get(key, 0) + 1
+        self._locals_seen[key] = seen
+        if seen <= 16:
+            return True
+        if seen <= 256:
+            return seen % 16 == 0
+        return seen % 128 == 0
+
     def _track_locals(self, frame, funcname: str, filename: str) -> None:
+        if not self._should_scan_locals(filename, funcname):
+            return
+        self._track_locals_now(frame, funcname, filename)
+
+    def _track_locals_now(self, frame, funcname: str, filename: str) -> None:
+        """Scan a frame's locals. Callers must have already spent the scan budget."""
         self._return_counter += 1
         # Always inspect on returns from user-ish frames; cheap filters inside
         try:

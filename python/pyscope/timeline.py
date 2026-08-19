@@ -63,10 +63,16 @@ class TimelineRecorder:
         max_spans: int = 100_000,
         locals_min_ms: float = 1.0,
         approx: bool = False,
+        min_per_symbol: int = 3,
     ) -> None:
         self.enabled = enabled
         self.min_duration_ms = min_duration_ms
         self.max_spans = max_spans
+        # Always retain a few blocks per symbol even when every invocation is
+        # below min_duration_ms. Otherwise a function called 1000 times, each
+        # call fast, disappears from the timeline entirely — and the faster the
+        # profiler gets, the more functions vanish.
+        self.min_per_symbol = min_per_symbol
         self.locals_min_ms = locals_min_ms
         self.approx = approx
         self._t0 = 0.0
@@ -76,7 +82,13 @@ class TimelineRecorder:
         self._spans: list[dict[str, Any]] = []
         self.dropped_short = 0
         self.truncated = False
+        # Total invocations seen per symbol, including spans we chose not to keep.
         self._symbol_counts: dict[str, int] = {}
+        # Invocations actually retained as spans, so the UI can say "showing k of N".
+        self._symbol_kept: dict[str, int] = {}
+        # (name, filename, kind, module) -> (label, origin); avoids redoing string
+        # work on every event for the same handful of functions.
+        self._label_cache: dict[tuple[str, str, str, str], tuple[str, str]] = {}
 
     def start(self) -> None:
         self._t0 = _now()
@@ -101,20 +113,33 @@ class TimelineRecorder:
         kind: str = "user",
         is_user: bool = True,
     ) -> Optional[int]:
-        if not self.enabled or self.truncated:
+        if not self.enabled:
+            return None
+        cache_key = (name, filename, kind, module)
+        cached = self._label_cache.get(cache_key)
+        if cached is None:
+            label = _display_name(name, filename, kind, module)
+            origin = _origin_from(kind, module, filename, label)
+            if len(self._label_cache) < 50_000:
+                self._label_cache[cache_key] = (label, origin)
+        else:
+            label, origin = cached
+
+        # Count every invocation, including ones we will not retain, so call_total
+        # stays a true call count rather than a count of surviving blocks.
+        self._symbol_counts[label] = self._symbol_counts.get(label, 0) + 1
+        call_index = self._symbol_counts[label]
+
+        if self.truncated:
             return None
         if len(self._spans) >= self.max_spans:
             self.truncated = True
             return None
         now = _now()
-        label = _display_name(name, filename, kind, module)
-        origin = _origin_from(kind, module, filename, label)
         sid = self._next_id
         self._next_id += 1
         parent_id = self._open[-1]["id"] if self._open else 0
         depth = len(self._open)
-        self._symbol_counts[label] = self._symbol_counts.get(label, 0) + 1
-        call_index = self._symbol_counts[label]
         rec = {
             "id": sid,
             "parent_id": parent_id,
@@ -176,7 +201,12 @@ class TimelineRecorder:
         rec = self._open.pop()
         t0 = rec["t0"]
         dur_ms = (end - t0) * 1000.0
-        keep = force_keep or rec["has_child_kept"] or dur_ms >= self.min_duration_ms
+        keep = (
+            force_keep
+            or rec["has_child_kept"]
+            or dur_ms >= self.min_duration_ms
+            or self._symbol_kept.get(rec["name"], 0) < self.min_per_symbol
+        )
         if not keep:
             self.dropped_short += 1
             return
@@ -193,6 +223,8 @@ class TimelineRecorder:
             and locals_names
         ):
             locals_out = locals_names[:40]
+        name = rec["name"]
+        self._symbol_kept[name] = self._symbol_kept.get(name, 0) + 1
         self._spans.append(
             {
                 "id": rec["id"],
@@ -272,14 +304,19 @@ class TimelineRecorder:
     def to_dict(self, *, mode: str, wall_time_ms: Optional[float] = None) -> dict[str, Any]:
         if wall_time_ms is None:
             wall_time_ms = max(0.0, (self._t1 - self._t0) * 1000.0)
-        # Assign call_total from final symbol counts
+        # call_total is every invocation of the symbol; call_kept is how many of
+        # those survived the min-duration filter and span cap. They differ a lot
+        # for short functions in long loops, and the UI must not present
+        # "#k/call_total" as if every call were on screen.
         totals = dict(self._symbol_counts)
+        kept = dict(self._symbol_kept)
         for s in self._spans:
             s["call_total"] = totals.get(s["name"], s.get("call_index", 1))
+            s["call_kept"] = kept.get(s["name"], 1)
         # Sort by start time for consumers
         spans = sorted(self._spans, key=lambda s: (s["t0_ms"], s["depth"], s["id"]))
         return {
-            "schema": "1.0",
+            "schema": "1.1",
             "time_origin": "profile_start",
             "wall_time_ms": round(wall_time_ms, 3),
             "mode": mode,

@@ -129,6 +129,25 @@ def _is_extension_span(node: SpanNode) -> bool:
     return fn.startswith("<extension")
 
 
+def _other_label(count: int) -> str:
+    if count > 1:
+        return f"(other: {count} functions)"
+    return "(other)"
+
+
+def _merge_into(target: SpanNode, other: SpanNode) -> None:
+    """Fold ``other`` into ``target``, combining counts, time, and children."""
+    target.calls += other.calls
+    target.inclusive_ns += other.inclusive_ns
+    target.exclusive_ns += other.exclusive_ns
+    for key, child in other.children.items():
+        existing = target.children.get(key)
+        if existing is None:
+            target.children[key] = child
+        else:
+            _merge_into(existing, child)
+
+
 def _project_node(node: SpanNode, ctx: ProjectContext, *, expand_library: bool = False) -> SpanNode:
     label = display_label(node, ctx)
     if _is_extension_span(node):
@@ -159,10 +178,18 @@ def _project_node(node: SpanNode, ctx: ProjectContext, *, expand_library: bool =
                 lib_ns += child.inclusive_ns
                 lib_calls += child.calls
 
+    # Merge duplicates before attaching. The same function can arrive here more
+    # than once — directly, and again promoted out of different library subtrees —
+    # and keying on id() would keep those as separate siblings, splitting one
+    # function's call count across several rows.
     user_children.sort(key=lambda n: n.inclusive_ns, reverse=True)
     for c in user_children:
-        key = f"user:{c.name}:{c.filename}:{c.lineno}:{id(c)}"
-        out.children[key] = c
+        key = f"user:{c.name}:{c.filename}:{c.lineno}"
+        existing = out.children.get(key)
+        if existing is None:
+            out.children[key] = c
+        else:
+            _merge_into(existing, c)
 
     if lib_subs:
         lib_subs.sort(key=lambda n: n.inclusive_ns, reverse=True)
@@ -330,11 +357,37 @@ def span_to_ui_dict(
     kids_sorted = sorted(node.children.values(), key=lambda c: c.inclusive_ns, reverse=True)
     children_out = []
     if depth < max_depth:
-        for c in kids_sorted[:40]:
-            if c.inclusive_ns / 1e6 < 0.01 and c.name not in ("Library code",):
+        other_ns = 0
+        other_calls = 0
+        other_count = 0
+        for i, c in enumerate(kids_sorted):
+            too_small = c.inclusive_ns / 1e6 < 0.01 and c.name not in ("Library code",)
+            if i >= 40 or too_small:
+                # Roll pruned children up rather than dropping them, so the time
+                # and call counts still add up against the parent.
+                other_ns += c.inclusive_ns
+                other_calls += c.calls
+                other_count += 1
                 continue
             children_out.append(
                 span_to_ui_dict(c, depth=depth + 1, max_depth=max_depth, ctx=ctx)
+            )
+        if other_count:
+            children_out.append(
+                {
+                    "name": _other_label(other_count),
+                    "label": _other_label(other_count),
+                    "module": "",
+                    "filename": "",
+                    "lineno": 0,
+                    "calls": other_calls,
+                    "duration_ms": round(other_ns / 1e6, 3),
+                    "self_ms": round(other_ns / 1e6, 3),
+                    "is_user_code": False,
+                    "kind": "other",
+                    "origin": "other",
+                    "children": [],
+                }
             )
     return {
         "name": node.name,

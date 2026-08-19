@@ -88,6 +88,10 @@ class ProjectContext:
     script_path: str = ""
     project_root: str = ""
     exclude_dirs: list[str] = field(default_factory=list)
+    # filename -> verdict. Classification is pure path math on a small, fixed set
+    # of filenames, but it sits on the profiler's hot path (several calls per
+    # profiled event), so memoize it rather than re-running abspath/commonpath.
+    _user_cache: dict = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         self.script_path = _norm(self.script_path) if self.script_path else ""
@@ -96,8 +100,20 @@ class ProjectContext:
         elif self.script_path:
             self.project_root = default_project_root(self.script_path)
         self.exclude_dirs = list(self.exclude_dirs)
+        self._user_cache = {}
 
     def is_user_code(self, filename: str) -> bool:
+        cached = self._user_cache.get(filename)
+        if cached is not None:
+            return cached
+        verdict = self._compute_is_user_code(filename)
+        # Bound the cache: a runaway generator of synthetic filenames should not
+        # grow it without limit.
+        if len(self._user_cache) < 50_000:
+            self._user_cache[filename] = verdict
+        return verdict
+
+    def _compute_is_user_code(self, filename: str) -> bool:
         if not filename or filename.startswith("<"):
             return False
         fn = _norm(filename)

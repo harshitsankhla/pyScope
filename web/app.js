@@ -263,8 +263,18 @@ function renderViewMeta() {
   const mode = state.report.mode || "—";
   if (state.view === "timeline") {
     const approx = tl?.approx ? " · approximate (fast)" : "";
-    const trunc = tl?.truncated ? " · truncated" : "";
-    el.textContent = `${n} timeline span${n === 1 ? "" : "s"} · mode ${mode}${approx}${trunc}`;
+    const trunc = tl?.truncated ? " · truncated at span cap" : "";
+    // Short calls are filtered out of the timeline. Without this the view looks
+    // like a complete record of the run when it can be a small fraction of it.
+    const dropped = Number(tl?.dropped_short) || 0;
+    const filtered = dropped
+      ? ` · ${dropped.toLocaleString()} call${dropped === 1 ? "" : "s"} under ${
+          tl?.min_duration_ms ?? 0
+        } ms hidden`
+      : "";
+    el.textContent = `${n} timeline span${
+      n === 1 ? "" : "s"
+    } · mode ${mode}${approx}${filtered}${trunc}`;
   } else if (state.view === "graph") {
     const g = state.callGraph;
     const shown = g.nodes.length;
@@ -394,9 +404,13 @@ function rebuildCallGraph() {
       };
       nodeMap.set(id, node);
     }
-    node.duration_ms = Math.max(node.duration_ms, n.duration_ms || 0);
-    node.self_ms = Math.max(node.self_ms, n.self_ms || 0);
-    node.calls = Math.max(node.calls, n.calls || 0);
+    // Each tree node is one distinct call path into this function, so a function
+    // reached from several call sites arrives here more than once. Sum, don't max:
+    // max under-reports a helper called from two places, and leaves the node's
+    // count disagreeing with the sum of its own incoming edge labels.
+    node.duration_ms += n.duration_ms || 0;
+    node.self_ms += n.self_ms || 0;
+    node.calls += n.calls || 0;
     if (hints.byName.has(name)) {
       const t = hints.byName.get(name);
       if (node.first_t0_ms == null || t < node.first_t0_ms) node.first_t0_ms = t;
@@ -1076,13 +1090,37 @@ function renderTimeline() {
   renderTimelineAxis(w);
 }
 
+/**
+ * Describe which invocation a block represents.
+ *
+ * call_total counts every invocation; call_kept counts the ones that survived the
+ * recorder's min-duration filter and span cap. When they differ, most calls have
+ * no block on screen, so "#742/1000" would imply 1000 blocks that are not there.
+ * Say how many are actually drawn instead.
+ */
+function callLabel(s, prefix) {
+  const k = s.call_index;
+  if (k == null) return "";
+  const total = s.call_total;
+  const kept = s.call_kept;
+  if (total == null) return `${prefix}${k}`;
+  if (kept != null && kept < total) {
+    return `${prefix}${k} of ${total} (${kept} shown)`;
+  }
+  return `${prefix}${k}/${total}`;
+}
+
 function shortSpanLabel(s) {
   const base = (s.name || "?").split(".").pop();
   const k = s.call_index;
   const n = s.call_total;
-  if (k != null && n != null) return `${base} #${k}/${n}`;
-  if (k != null) return `${base} #${k}`;
-  return base;
+  const kept = s.call_kept;
+  if (k == null) return base;
+  if (n == null) return `${base} #${k}`;
+  // Bar labels are tight on space: mark filtered symbols with a "~" rather than
+  // spelling out the ratio, which the detail panel and tooltip do in full.
+  if (kept != null && kept < n) return `${base} #${k}~`;
+  return `${base} #${k}/${n}`;
 }
 
 function roundRect(ctx, x, y, w, h, r) {
@@ -1135,10 +1173,7 @@ function renderTimelineDetail() {
   }
   el.className = "detail detail-spread";
   const dur = (span.t1_ms || 0) - (span.t0_ms || 0);
-  const callInfo =
-    span.call_index != null
-      ? `#${span.call_index}${span.call_total != null ? " / " + span.call_total : ""}`
-      : "—";
+  const callInfo = callLabel(span, "#") || "—";
   const locals = Array.isArray(span.locals) ? span.locals : null;
   const localsVal = locals && locals.length
     ? locals.map((n) => escapeHtml(n)).join(", ")
@@ -1177,10 +1212,7 @@ function showTlTooltip(span, clientX, clientY) {
     return;
   }
   const dur = (span.t1_ms || 0) - (span.t0_ms || 0);
-  const callInfo =
-    span.call_index != null
-      ? `call #${span.call_index}${span.call_total != null ? "/" + span.call_total : ""}`
-      : "";
+  const callInfo = callLabel(span, "call #");
   tip.innerHTML = `<strong>${escapeHtml(span.name || "")}</strong><br/>${escapeHtml(
     span.origin || ""
   )} · ${fmtMs(dur)}${callInfo ? " · " + callInfo : ""}${span.approx ? " · approx" : ""}`;

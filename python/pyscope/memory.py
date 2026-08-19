@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+import itertools
 import sys
 import tracemalloc
 import warnings
@@ -47,6 +48,7 @@ def approx_deep_size(obj: Any, max_depth: int = 4, max_objects: int = 50_000) ->
         elif isinstance(current, (list, tuple, set, frozenset)):
             for item in current:
                 stack.append((item, depth + 1))
+    return total
 
 
 def describe_object(obj: Any) -> dict[str, Any]:
@@ -85,6 +87,42 @@ def _safe_sizeof(obj: Any) -> int:
         return 0
 
 
+def _payload_estimate(obj: Any) -> int:
+    """Cheap upper-ish estimate of the data a container holds.
+
+    ``sys.getsizeof`` on a list or dict reports only the pointer table, so a list
+    of 128 image buffers looks like a few kilobytes. This samples a few elements
+    to decide whether an object is worth deep-sizing at all.
+    """
+    try:
+        if hasattr(obj, "nbytes"):
+            return int(obj.nbytes)
+        if isinstance(obj, (bytes, bytearray, memoryview)):
+            return len(obj)
+        if isinstance(obj, dict) and obj:
+            probe = list(itertools.islice(obj.values(), 8))
+        elif isinstance(obj, (list, tuple)) and obj:
+            n = len(obj)
+            probe = [obj[i] for i in range(0, n, max(1, n // 8))][:8]
+        else:
+            return 0
+        sizes = []
+        for item in probe:
+            if hasattr(item, "nbytes"):
+                sizes.append(int(item.nbytes))
+            elif isinstance(item, (bytes, bytearray, memoryview)):
+                sizes.append(len(item))
+            elif type(item).__name__ == "Tensor":
+                sizes.append(int(item.numel() * item.element_size()))
+            else:
+                sizes.append(_safe_sizeof(item))
+        if not sizes:
+            return 0
+        return (sum(sizes) // len(sizes)) * len(obj)
+    except Exception:
+        return 0
+
+
 def collect_large_objects(top_n: int = 15, min_bytes: int = 256 * 1024) -> list[dict[str, Any]]:
     """Scan gc objects for large containers; return top-N by approximate peak size."""
     candidates: list[Any] = []
@@ -94,43 +132,40 @@ def collect_large_objects(top_n: int = 15, min_bytes: int = 256 * 1024) -> list[
 
 
 def _collect_large_objects_impl(top_n: int, min_bytes: int) -> list[dict[str, Any]]:
-    candidates: list[Any] = []
+    # Rank every candidate by a cheap payload estimate first, then deep-size only
+    # the most promising ones. Truncating an unordered candidate list instead would
+    # make results depend on gc iteration order — a big object could be missed
+    # purely because it was allocated late.
+    candidates: list[tuple[int, Any]] = []
     for obj in gc.get_objects():
         try:
-            if isinstance(obj, dict) and len(obj) >= 8:
-                candidates.append(obj)
-            elif isinstance(obj, list) and len(obj) >= 32:
-                candidates.append(obj)
+            if isinstance(obj, (dict, list)) and len(obj) >= 8:
+                pass
+            elif isinstance(obj, (bytes, bytearray)) and len(obj) >= min_bytes:
+                pass
             elif hasattr(obj, "nbytes"):
                 try:
-                    if int(obj.nbytes) >= min_bytes:  # type: ignore[attr-defined]
-                        candidates.append(obj)
+                    if int(obj.nbytes) < min_bytes:  # type: ignore[attr-defined]
+                        continue
                 except Exception:
-                    pass
+                    continue
             elif type(obj).__name__ == "Tensor":
-                candidates.append(obj)
+                pass
+            else:
+                continue
+            estimate = max(_safe_sizeof(obj), _payload_estimate(obj))
+            if estimate < min_bytes and not (isinstance(obj, dict) and len(obj) >= 50):
+                continue
+            candidates.append((estimate, obj))
         except Exception:
             continue
 
+    candidates.sort(key=lambda pair: pair[0], reverse=True)
+
     scored: list[dict[str, Any]] = []
-    # Cap candidates before deep sizing
-    for obj in candidates[:5000]:
+    # Deep sizing is the expensive step, so bound how many objects reach it.
+    for _estimate, obj in candidates[:200]:
         try:
-            shallow = _safe_sizeof(obj)
-            if hasattr(obj, "nbytes"):
-                try:
-                    shallow = max(shallow, int(obj.nbytes))  # type: ignore[attr-defined]
-                except Exception:
-                    pass
-            if isinstance(obj, dict) and obj:
-                sample = next(iter(obj.values()))
-                if hasattr(sample, "nbytes"):
-                    try:
-                        shallow = max(shallow, int(sample.nbytes) * len(obj))  # type: ignore[attr-defined]
-                    except Exception:
-                        pass
-            if shallow < min_bytes and not (isinstance(obj, dict) and len(obj) >= 50):
-                continue
             info = describe_object(obj)
             if info["peak_bytes"] >= min_bytes:
                 scored.append(info)
@@ -213,9 +248,13 @@ def scan_namespace_objects(
             if info.get("peak_bytes", 0) < min_bytes:
                 continue
             info = dict(info)
-            info["name_hint"] = f"{name}=" + str(info.get("name_hint", type(obj).__name__)).split("=", 1)[-1]
-            if not str(info["name_hint"]).startswith(name):
-                info["name_hint"] = f"{name}={info.get('name_hint')}"
+            # describe_object returns a shape description such as "dict(len=20)";
+            # prefix it with the binding name. Splitting on "=" here would cut the
+            # description at its own "len=" and yield hints like "frames=20)".
+            base_hint = str(info.get("name_hint") or type(obj).__name__)
+            if not base_hint.startswith(f"{name}="):
+                base_hint = f"{name}={base_hint}"
+            info["name_hint"] = base_hint
             info["function"] = "<module>"
             info["filename"] = filename
             info["lineno"] = 0
